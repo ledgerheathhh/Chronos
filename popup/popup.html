@@ -16,87 +16,8 @@
       media="print"
       id="fa-stylesheet"
     />
+    <link rel="stylesheet" href="../styles/shared.css" />
     <link rel="stylesheet" href="popup.css" />
-    <style>
-      /* Critical CSS with variables for theme support */
-      :root {
-        --primary-color: #111827;
-        --primary-hover: #0b1220;
-        --primary-light: #e5e7eb;
-        --secondary-color: #475569;
-        --accent-color: #111827;
-
-        --text-main: #0b0f16;
-        --text-secondary: #374151;
-        --text-muted: #6b7280;
-
-        --bg-main: #ffffff;
-        --bg-card: #ffffff;
-        --bg-hover: #f4f5f7;
-        --border-light: #e2e8f0;
-        --border-color: var(--border-light);
-        --text-light: var(--text-muted);
-
-        --glow-a: #f5f6f7;
-        --glow-b: #eeeeee;
-        --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-      }
-      body.dark-theme {
-        --primary-color: #f9fafb;
-        --primary-hover: #e5e7eb;
-        --primary-light: #1f2937;
-        --secondary-color: #9ca3af;
-        --accent-color: #f3f4f6;
-
-        --text-main: #f9fafb;
-        --text-secondary: #d1d5db;
-        --text-muted: #9ca3af;
-
-        --bg-main: #000000;
-        --bg-card: #0b0b0c;
-        --bg-hover: #111214;
-        --border-light: #1f2937;
-
-        --glow-a: #060607;
-        --glow-b: #0a0a0c;
-      }
-      @media (prefers-color-scheme: dark) {
-        body.theme-system {
-          --primary-color: #f9fafb;
-          --primary-hover: #e5e7eb;
-          --primary-light: #1f2937;
-          --secondary-color: #9ca3af;
-          --accent-color: #f3f4f6;
-          --text-main: #f9fafb;
-          --text-secondary: #d1d5db;
-          --text-muted: #9ca3af;
-          --bg-main: #000000;
-          --bg-card: #0b0b0c;
-          --bg-hover: #111214;
-          --border-light: #1f2937;
-          --glow-a: #060607;
-          --glow-b: #0a0a0c;
-        }
-      }
-      body {
-        margin: 0;
-        font-family: "Sora", system-ui, -apple-system, sans-serif;
-        background:
-          radial-gradient(120px 120px at 20% 10%, var(--glow-a), transparent 70%),
-          radial-gradient(180px 180px at 90% 0%, var(--glow-b), transparent 70%),
-          var(--bg-main);
-        color: var(--text-main);
-      }
-      .container { padding: 16px; }
-      .card { background: var(--bg-card); border-radius: 8px; padding: 16px; box-shadow: var(--shadow-sm); color: var(--text-main); }
-      h1, h2 { color: var(--text-main); margin: 0; }
-      .stat-value { color: var(--text-main); font-weight: 600; }
-      .stat-label { color: var(--text-secondary); }
-      .site-name { color: var(--text-main); }
-      .site-duration { color: var(--text-secondary); }
-      .skeleton { background: linear-gradient(90deg, var(--border-light) 25%, var(--bg-main) 50%, var(--border-light) 75%); background-size: 200% 100%; animation: skeleton-loading 1.5s infinite; border-radius: 4px; }
-      @keyframes skeleton-loading { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
-    </style>
   </head>
   <body>
     <div class="container">
@@ -106,7 +27,7 @@
           <h1>Chronos</h1>
         </div>
         <div class="actions">
-          <button id="options-btn" class="btn-icon" title="Settings">
+          <button id="options-btn" class="btn-icon" title="Settings" aria-label="Open settings">
             <i class="fas fa-cog"></i>
           </button>
         </div>
@@ -179,14 +100,15 @@
       </div>
 
       <footer>
-        <button id="export-btn" class="btn-icon" title="Export Data">
+        <button id="export-btn" class="btn-icon" title="Export Data" aria-label="Export data">
           <i class="fas fa-file-export"></i>
         </button>
-        <button id="theme-toggle" class="theme-toggle" title="Toggle Theme">
+        <button id="theme-toggle" class="theme-toggle" title="Toggle Theme" aria-label="Toggle theme">
           <i class="fas fa-moon"></i>
         </button>
       </footer>
     </div>
+    <div class="toast-container" aria-live="polite" aria-atomic="false"></div>
     <link rel="preload" href="popup.js" as="script" crossorigin="anonymous">
     <script type="module" src="popup.js" defer></script>
   </body>

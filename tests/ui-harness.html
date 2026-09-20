@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chronos UI Harness</title>
+    <link rel="stylesheet" href="../styles/shared.css" />
+    <style>
+      body {
+        min-height: 100vh;
+        padding: var(--space-3xl);
+      }
+
+      .harness {
+        max-width: 520px;
+        display: grid;
+        gap: var(--space-xl);
+      }
+
+      .panel {
+        background: var(--bg-card);
+        border: 1px solid var(--border-light);
+        border-radius: var(--radius-lg);
+        padding: var(--space-xl);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-md);
+      }
+
+      .primary-btn,
+      .danger-btn,
+      .btn-icon {
+        min-height: 40px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="harness">
+      <section class="panel">
+        <h1>Chronos UI Harness</h1>
+        <p class="modal-message">Local verification surface for modal, toast, and loading states.</p>
+        <div class="actions">
+          <button id="modal-btn" class="danger-btn">Open Modal</button>
+          <button id="toast-btn" class="primary-btn">Show Toast</button>
+          <button id="loading-btn" class="primary-btn">Loading</button>
+          <button id="icon-btn" class="btn-icon" aria-label="Icon loading">
+            <span>Icon</span>
+          </button>
+        </div>
+      </section>
+    </main>
+    <script type="module">
+      import { Modal, Toast } from "../utils/ui-components.js";
+
+      document.getElementById("modal-btn").addEventListener("click", () => {
+        Modal.show({
+          title: "Clear All Data",
+          message: "Are you sure you want to clear all usage time data? This action cannot be undone.",
+          confirmText: "Clear Data",
+          cancelText: "Cancel",
+          onConfirm: () => Toast.success("All data has been cleared", 3000),
+        });
+      });
+
+      document.getElementById("toast-btn").addEventListener("click", () => {
+        Toast.success("Data exported", 3000);
+      });
+
+      document.getElementById("loading-btn").addEventListener("click", (event) => {
+        event.currentTarget.classList.add("loading");
+        event.currentTarget.disabled = true;
+      });
+
+      document.getElementById("icon-btn").addEventListener("click", (event) => {
+        event.currentTarget.classList.add("loading");
+        event.currentTarget.disabled = true;
+      });
+    </script>
+  </body>
+</html>

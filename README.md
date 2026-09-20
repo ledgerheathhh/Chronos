@@ -5,9 +5,11 @@ Chronos is a Chrome extension that tracks and records the time you spend on diff
 
 ## Features
 - **Real-time Tracking**: Automatically tracks the time spent on each website while you browse
+- **Idle-aware**: Pauses tracking when you go idle or lock your screen, so time away from the keyboard is not counted
 - **Detailed Statistics**: View your browsing time by day, week, month, or all-time
 - **Current Site Information**: Instantly see how much time you've spent on the current website
 - **Top Sites Ranking**: Displays your most visited websites ranked by usage time
+- **Light and Dark Themes**: Light, dark, or follow your system preference
 - **Data Management**: Export, import, or clear your browsing data
 - **User-friendly Interface**: Clean and intuitive design for easy navigation
 
@@ -39,26 +41,66 @@ Chronos is a Chrome extension that tracks and records the time you spend on diff
    - Clear all recorded data
    - Export your data as a JSON file
    - Import previously exported data
-   - Customize time display format
+   - Choose the time display format (compact, or with seconds)
+   - Choose a theme (light, dark, or follow system)
+
+Settings are persisted when you press **Save Settings**. The theme can also be cycled
+directly from the button in the popup footer, which saves immediately.
 
 ## How It Works
 Chronos uses Chrome's extension API to monitor active tabs and track the time spent on each domain. The extension:
 
 - Records when you activate or switch tabs
 - Tracks when you navigate to different URLs within the same tab
-- Monitors browser focus to pause tracking when you're not actively using Chrome
-- Stores data locally in your browser using Chrome's storage API
-- Updates statistics every 30 seconds to ensure accurate time tracking
+- Monitors browser focus and system idle state to pause tracking when you are not actively using Chrome
+- Aggregates time per domain per day, keyed by your **local** calendar date
+- Persists data through a Manifest V3 alarm that fires once a minute, so nothing is lost when the background service worker is suspended
+- Refreshes the popup every 5 seconds while it is open
+
+## Data Retention
+Daily history older than **90 days** is pruned automatically the next time data is written to storage. All-time totals per domain are kept indefinitely. Export your data before upgrading if you need to keep older per-day history.
 
 ## Technical Implementation
-- **Background Service Worker**: Continuously runs in the background to track tab activity and record time data
+- **Background Service Worker**: Runs in the background to track tab activity and record time data
 - **Chrome Storage API**: Stores browsing data locally in your browser
+- **Idle Detection API**: Uses `chrome.idle` to pause tracking on idle or screen lock
+- **Alarms API**: Uses `chrome.alarms` for persistence that survives service worker suspension
+- **Shared Modules**: `utils/utils.js` (domain, time formatting, theme, local dates) and `utils/ui-components.js` (modal, toast, loading and empty states)
+- **Design Tokens**: `styles/shared.css` is the single source of truth for colors, spacing, and theming
 - **Tab Events API**: Monitors tab switching, updating, and activation
 - **Window Focus Events**: Detects when the browser gains or loses focus
 - **Data Visualization**: Presents statistics in an easy-to-understand format
 
 ## Privacy
-All data is stored locally on your device. Chronos does not send any data to external servers or track your browsing history for any purpose other than displaying statistics to you.
+Usage data and settings are stored only in your browser's local extension storage. Chronos has no backend and never uploads your usage statistics.
+
+Two caveats are worth knowing, because they do involve third-party requests:
+
+- **Site icons** are fetched from DuckDuckGo's icon service (`icons.duckduckgo.com/ip3/<domain>.ico`) whenever the popup renders a site row. That request reveals which domains you have tracked to DuckDuckGo. Remove the `getFaviconUrl` call in `popup/popup.js` to fall back to the bundled extension icon instead.
+- **Font Awesome and Google Fonts (Sora)** are loaded from CDNs, which exposes your IP address and request timing to those providers.
+
+Neither request carries your time statistics.
+
+## Development
+There is no build step and no npm dependencies. Load the folder directly through
+`chrome://extensions/` → "Load unpacked".
+
+The root `package.json` exists solely so Node treats the extension sources as ES
+modules when running the test suite: it declares `"type": "module"` and a `test`
+script, and adds no dependencies. Chrome ignores it — `manifest.json` is what the
+browser reads.
+
+Tests run on Node's built-in test runner (Node 18+):
+
+```bash
+npm test
+# or, without npm:
+node --test tests/*.test.mjs
+```
+
+- `tests/utils.test.mjs` — runtime unit tests for the shared helpers (local date keys, week/month boundaries, time formatting, domain extraction)
+- `tests/ui-optimization.test.mjs` — static assertions over the source (design tokens, stylesheet order, loading states, accessibility wiring, plus regression guards for the local-date and time-format fixes)
+- `tests/ui-harness.html` — open in a browser to exercise modal, toast, and loading states by hand
 
 ## License
 This project is open source and available for personal and educational use.

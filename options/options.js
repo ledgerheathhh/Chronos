@@ -1,4 +1,11 @@
 import { getTodayString, applyTheme } from "../utils/utils.js";
+import { Modal, Toast } from "../utils/ui-components.js";
+
+function setButtonLoading(button, isLoading) {
+  button.classList.toggle("loading", isLoading);
+  button.disabled = isLoading;
+  button.setAttribute("aria-busy", String(isLoading));
+}
 
 function syncThemeUI(settings = {}) {
   const themeSetting = settings.theme || "system";
@@ -13,17 +20,20 @@ function syncThemeUI(settings = {}) {
 function saveOptions() {
   const timeFormat = document.getElementById("time-format").value;
   const themeSetting = document.getElementById("theme-setting").value;
+  const saveBtn = document.getElementById("save-btn");
 
+  setButtonLoading(saveBtn, true);
+  
   chrome.storage.local.get(["settings"], function (result) {
     const settings = result.settings || {};
     settings.timeFormat = timeFormat;
     settings.theme = themeSetting;
 
     chrome.storage.local.set({ settings: settings }, function () {
-      showStatusMessage("Settings saved", "success");
+      setButtonLoading(saveBtn, false);
+      Toast.success("Settings saved", 3000);
       applyTheme(themeSetting);
-      // Notify other parts of the extension about theme change
-      chrome.runtime.sendMessage({ action: "themeChanged" });
+      // Other pages pick this up via chrome.storage.onChanged.
     });
   });
 }
@@ -48,38 +58,47 @@ function handleStorageChange(changes, areaName) {
 
 // Clear all data
 function clearAllData() {
-  if (
-    confirm(
-      "Are you sure you want to clear all usage time data? This action cannot be undone.",
-    )
-  ) {
-    chrome.storage.local.get(["settings"], function (result) {
-      const settings = result.settings || {};
-
-      // Clear data but keep settings
-      chrome.storage.local.clear(function () {
-        chrome.storage.local.set({ settings: settings }, function () {
-          showStatusMessage("All data has been cleared", "success");
-          chrome.runtime.sendMessage({ action: "clearTimeDataCache" });
+  Modal.show({
+    title: "Clear All Data",
+    message: "Are you sure you want to clear all usage time data? This action cannot be undone.",
+    confirmText: "Clear Data",
+    cancelText: "Cancel",
+    onConfirm: () => {
+      chrome.storage.local.get(["settings"], function (result) {
+        const settings = result.settings || {};
+        chrome.storage.local.clear(function () {
+          chrome.storage.local.set({ settings: settings }, function () {
+            Toast.success("All data has been cleared", 3000);
+            chrome.runtime.sendMessage({ action: "clearTimeDataCache" });
+          });
         });
       });
-    });
-  }
+    },
+  });
 }
 
 // Export data
 function exportData() {
+  const exportBtn = document.getElementById("export-data-btn");
+  setButtonLoading(exportBtn, true);
+  
   chrome.storage.local.get(["timeData"], function (result) {
-    const timeData = result.timeData || {};
-    const dataStr = JSON.stringify(timeData, null, 2);
-    const dataUri =
-      "data:application/json;charset=utf-8," + encodeURIComponent(dataStr);
-    const exportFileDefaultName = `chronos-data-${getTodayString()}.json`;
-    const linkElement = document.createElement("a");
-    linkElement.setAttribute("href", dataUri);
-    linkElement.setAttribute("download", exportFileDefaultName);
-    linkElement.click();
-    showStatusMessage("Data exported", "success");
+    try {
+      const timeData = result.timeData || {};
+      const dataStr = JSON.stringify(timeData, null, 2);
+      const dataUri =
+        "data:application/json;charset=utf-8," + encodeURIComponent(dataStr);
+      const exportFileDefaultName = `chronos-data-${getTodayString()}.json`;
+      const linkElement = document.createElement("a");
+      linkElement.setAttribute("href", dataUri);
+      linkElement.setAttribute("download", exportFileDefaultName);
+      linkElement.click();
+      Toast.success("Data exported", 3000);
+    } catch (error) {
+      Toast.error("Export failed: " + error.message, 3000);
+    } finally {
+      setButtonLoading(exportBtn, false);
+    }
   });
 }
 
@@ -87,19 +106,21 @@ function exportData() {
 function importData() {
   const fileInput = document.getElementById("import-file");
   const file = fileInput.files[0];
+  const importBtn = document.getElementById("import-data-btn");
 
   if (!file) {
-    showStatusMessage("Please select a file", "error");
+    Toast.error("Please select a file", 3000);
     return;
   }
 
+  setButtonLoading(importBtn, true);
+  
   const reader = new FileReader();
 
   reader.onload = function (e) {
     try {
       const importedData = JSON.parse(e.target.result);
 
-      // Basic validation
       if (typeof importedData !== "object" || importedData === null) {
         throw new Error("Invalid data format.");
       }
@@ -135,7 +156,8 @@ function importData() {
         }
 
         chrome.storage.local.set({ timeData: mergedData }, function () {
-          showStatusMessage("Data imported", "success");
+          setButtonLoading(importBtn, false);
+          Toast.success("Data imported", 3000);
           chrome.runtime.sendMessage({
             action: "updateTimeDataCache",
             data: mergedData,
@@ -143,23 +165,17 @@ function importData() {
         });
       });
     } catch (error) {
-      showStatusMessage("Import failed: " + error.message, "error");
+      setButtonLoading(importBtn, false);
+      Toast.error("Import failed: " + error.message, 3000);
     }
   };
 
+  reader.onerror = function () {
+    setButtonLoading(importBtn, false);
+    Toast.error("Import failed: unable to read file", 3000);
+  };
+
   reader.readAsText(file);
-}
-
-// Display status message
-function showStatusMessage(message, type) {
-  const statusElement = document.getElementById("status-message");
-  statusElement.textContent = message;
-  statusElement.className = "status-message " + type;
-
-  setTimeout(function () {
-    statusElement.textContent = "";
-    statusElement.className = "status-message";
-  }, 3000);
 }
 
 // Initialize page
@@ -184,7 +200,7 @@ document.addEventListener("DOMContentLoaded", function () {
   document
     .getElementById("theme-setting")
     .addEventListener("change", function () {
+      // Live preview only; the choice is persisted when Save is pressed.
       applyTheme(this.value);
-      chrome.runtime.sendMessage({ action: "themeChanged" });
     });
 });

@@ -89,3 +89,149 @@ export function throttle(func, limit) {
     }
   };
 }
+
+export const Modal = {
+  previousFocus: null,
+  keydownHandler: null,
+
+  show(options) {
+    const { title, message, confirmText = 'Confirm', cancelText = 'Cancel', onConfirm, onCancel } = options;
+    
+    let overlay = document.querySelector('.modal-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.className = 'modal-overlay';
+      overlay.innerHTML = `
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-message" tabindex="-1">
+          <h2 id="modal-title" class="modal-title"></h2>
+          <p id="modal-message" class="modal-message"></p>
+          <div class="modal-actions">
+            <button type="button" class="btn modal-cancel"></button>
+            <button type="button" class="btn btn-primary modal-confirm"></button>
+          </div>
+        </div>
+      `;
+      const modalRoot = document.getElementById('modal-root') || document.body;
+      modalRoot.appendChild(overlay);
+    }
+
+    if (this.keydownHandler) {
+      overlay.removeEventListener('keydown', this.keydownHandler);
+    }
+    
+    overlay.querySelector('.modal-title').textContent = title;
+    overlay.querySelector('.modal-message').textContent = message;
+    const confirmButton = overlay.querySelector('.modal-confirm');
+    const cancelButton = overlay.querySelector('.modal-cancel');
+    confirmButton.textContent = confirmText;
+    cancelButton.textContent = cancelText;
+    
+    const handleConfirm = () => {
+      this.hide();
+      if (onConfirm) onConfirm();
+    };
+    
+    const handleCancel = () => {
+      this.hide();
+      if (onCancel) onCancel();
+    };
+    
+    confirmButton.onclick = handleConfirm;
+    cancelButton.onclick = handleCancel;
+    overlay.onclick = (e) => {
+      if (e.target === overlay) handleCancel();
+    };
+
+    this.keydownHandler = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleCancel();
+        return;
+      }
+
+      if (e.key !== 'Tab') return;
+
+      const focusableElements = Array.from(
+        overlay.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+      ).filter((element) => !element.disabled);
+
+      if (focusableElements.length === 0) return;
+
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+
+      if (e.shiftKey && document.activeElement === firstElement) {
+        e.preventDefault();
+        lastElement.focus();
+      } else if (!e.shiftKey && document.activeElement === lastElement) {
+        e.preventDefault();
+        firstElement.focus();
+      }
+    };
+    
+    this.previousFocus = document.activeElement;
+    overlay.addEventListener('keydown', this.keydownHandler);
+    overlay.classList.add('active');
+    overlay.querySelector('.modal').focus();
+  },
+  
+  hide() {
+    const overlay = document.querySelector('.modal-overlay');
+    if (overlay) {
+      overlay.classList.remove('active');
+      if (this.keydownHandler) {
+        overlay.removeEventListener('keydown', this.keydownHandler);
+        this.keydownHandler = null;
+      }
+    }
+
+    if (this.previousFocus && typeof this.previousFocus.focus === 'function') {
+      this.previousFocus.focus();
+      this.previousFocus = null;
+    }
+  }
+};
+
+export const Toast = {
+  container: null,
+  
+  ensureContainer() {
+    if (!this.container) {
+      this.container = document.querySelector('.toast-container');
+      if (!this.container) {
+        this.container = document.createElement('div');
+        this.container.className = 'toast-container';
+        this.container.setAttribute('aria-live', 'polite');
+        this.container.setAttribute('aria-atomic', 'false');
+        document.body.appendChild(this.container);
+      }
+    }
+  },
+  
+  show(message, type = 'info', duration = 3000) {
+    this.ensureContainer();
+    
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+    toast.textContent = message;
+    this.container.appendChild(toast);
+    
+    setTimeout(() => {
+      toast.classList.add('removing');
+      setTimeout(() => toast.remove(), 300);
+    }, duration);
+  },
+  
+  success(message, duration) {
+    this.show(message, 'success', duration);
+  },
+  
+  error(message, duration) {
+    this.show(message, 'error', duration);
+  },
+  
+  info(message, duration) {
+    this.show(message, 'info', duration);
+  }
+};

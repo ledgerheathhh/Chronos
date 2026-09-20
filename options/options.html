@@ -9,6 +9,7 @@
       href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <link rel="stylesheet" href="../styles/shared.css" />
     <link rel="stylesheet" href="options.css" />
     <link
       rel="stylesheet"
@@ -34,7 +35,7 @@
               undone.
             </p>
           </div>
-          <button id="clear-data-btn" class="danger-btn">Clear Data</button>
+          <button id="clear-data-btn" class="danger-btn" aria-label="Clear all data">Clear Data</button>
         </div>
 
         <div class="setting-item">
@@ -42,7 +43,7 @@
             <h3>Export Data</h3>
             <p>Export your usage time data as a JSON file.</p>
           </div>
-          <button id="export-data-btn" class="primary-btn">Export</button>
+          <button id="export-data-btn" class="primary-btn" aria-label="Export data">Export</button>
         </div>
 
         <div class="setting-item">
@@ -52,7 +53,7 @@
           </div>
           <div class="import-container">
             <input type="file" id="import-file" accept=".json" />
-            <button id="import-data-btn" class="primary-btn">Import</button>
+            <button id="import-data-btn" class="primary-btn" aria-label="Import data">Import</button>
           </div>
         </div>
       </section>
@@ -62,13 +63,11 @@
         <div class="setting-item">
           <div class="setting-info">
             <h3>Time Format</h3>
-            <p>Choose your preferred time display format.</p>
+            <p>Choose how usage time is displayed in the popup.</p>
           </div>
           <select id="time-format" class="select-input">
-            <option value="compact">Compact (1 hour 30 minutes)</option>
-            <option value="detailed">
-              Detailed (1 hour 30 minutes 45 seconds)
-            </option>
+            <option value="compact">Compact (1h 30m)</option>
+            <option value="detailed">Detailed (1h 30m 45s)</option>
           </select>
         </div>
 
@@ -95,10 +94,11 @@
       </section>
 
       <footer>
-        <div id="status-message" class="status-message"></div>
-        <button id="save-btn" class="primary-btn">Save Settings</button>
+        <button id="save-btn" class="primary-btn" aria-label="Save settings">Save Settings</button>
       </footer>
     </div>
+    <div id="modal-root"></div>
+    <div class="toast-container" aria-live="polite" aria-atomic="false"></div>
     <script type="module" src="options.js"></script>
   </body>
 </html>

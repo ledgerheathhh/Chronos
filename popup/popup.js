@@ -2,21 +2,34 @@ import {
   extractDomain,
   formatTime,
   getTodayString,
+  getStartOfWeek,
+  getStartOfMonth,
   applyTheme,
 } from "../utils/utils.js";
 
-import { LoadingState, ErrorState, EmptyState, debounce } from "../utils/ui-components.js";
+import { Toast, debounce } from "../utils/ui-components.js";
+
+const fallbackIconPath = "../icons/icon48.png";
+
+// Mirrors settings.timeFormat; "compact" => "1h 30m", "detailed" => "1h 30m 45s"
+let timeFormatSetting = "compact";
+
+function setButtonLoading(button, isLoading) {
+  button.classList.toggle("loading", isLoading);
+  button.disabled = isLoading;
+  button.setAttribute("aria-busy", String(isLoading));
+}
 
 function getFaviconUrl(domain) {
   return `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 }
 
 const fallbackIcon = new Image();
-fallbackIcon.src = "icons/icon48.png";
+fallbackIcon.src = fallbackIconPath;
 
 function loadFavicon(imgElement, domain) {
   if (!domain) {
-    imgElement.src = "icons/icon48.png";
+    imgElement.src = fallbackIconPath;
     return;
   }
   
@@ -27,17 +40,17 @@ function loadFavicon(imgElement, domain) {
     if (testImg.naturalWidth > 1 && testImg.naturalHeight > 1) {
       imgElement.src = faviconUrl;
     } else {
-      imgElement.src = "icons/icon48.png";
+      imgElement.src = fallbackIconPath;
     }
   };
   
   testImg.onerror = () => {
-    imgElement.src = "icons/icon48.png";
+    imgElement.src = fallbackIconPath;
   };
   
   setTimeout(() => {
     if (!testImg.complete) {
-      imgElement.src = "icons/icon48.png";
+      imgElement.src = fallbackIconPath;
     }
   }, 2000);
   
@@ -64,7 +77,7 @@ async function showCurrentSiteInfo() {
 
     if (!domain) {
       domainElement.textContent = "New Tab or Local Page";
-      faviconElement.src = "icons/icon48.png";
+      faviconElement.src = fallbackIconPath;
       skeletonElement.style.display = "none";
       contentElement.style.display = "block";
       return;
@@ -102,8 +115,12 @@ async function showCurrentSiteInfo() {
   }
 }
 
+function formatBySetting(milliseconds) {
+  return formatTime(milliseconds, timeFormatSetting === "compact");
+}
+
 function updateStat(id, time) {
-  document.getElementById(id).textContent = formatTime(time, true);
+  document.getElementById(id).textContent = formatBySetting(time);
   document.getElementById(id).title = formatTime(time, false);
 }
 
@@ -189,7 +206,7 @@ async function showSitesRanking(filter = "today") {
       siteInfo.className = "site-info";
       siteInfo.innerHTML = `
         <span class="site-name">${item.domain}</span>
-        <span class="site-duration">${formatTime(item.time, true)}</span>
+        <span class="site-duration">${formatBySetting(item.time)}</span>
       `;
       
       row.appendChild(progressBg);
@@ -210,38 +227,35 @@ async function showSitesRanking(filter = "today") {
   });
 }
 
-function getStartOfWeek() {
-  const now = new Date();
-  const dayOfWeek = now.getDay() || 7;
-  const startOfWeek = new Date(now);
-  startOfWeek.setDate(now.getDate() - dayOfWeek + 1);
-  return startOfWeek.toISOString().split("T")[0];
-}
-
-function getStartOfMonth() {
-  const now = new Date();
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  return startOfMonth.toISOString().split("T")[0];
-}
-
 function applyThemeState(theme) {
   updateThemeIcon(theme);
   applyTheme(theme);
+}
+
+function resolveTimeFormat(settings = {}) {
+  return settings.timeFormat === "detailed" ? "detailed" : "compact";
+}
+
+function rerenderRanking() {
+  const activeFilter = document.querySelector(".tab-btn.active");
+  showSitesRanking(activeFilter ? activeFilter.dataset.filter : "today");
 }
 
 function handleStorageChange(changes, areaName) {
   if (areaName !== "local" || !changes.settings) return;
   const settings = changes.settings.newValue || {};
   applyThemeState(settings.theme || "system");
+
+  const nextTimeFormat = resolveTimeFormat(settings);
+  if (nextTimeFormat !== timeFormatSetting) {
+    timeFormatSetting = nextTimeFormat;
+    showCurrentSiteInfo();
+    rerenderRanking();
+  }
 }
 
-function initThemeToggle() {
+function bindThemeToggle() {
   const themeToggle = document.getElementById("theme-toggle");
-
-  chrome.storage.local.get(["settings"], (result) => {
-    const settings = result.settings || {};
-    applyThemeState(settings.theme || "system");
-  });
 
   themeToggle.addEventListener("click", () => {
     chrome.storage.local.get(["settings"], (result) => {
@@ -251,9 +265,10 @@ function initThemeToggle() {
       else if (settings.theme === "dark") nextTheme = "system";
 
       settings.theme = nextTheme;
+      // Persisting to storage is enough: every page already syncs through
+      // chrome.storage.onChanged, so no runtime message is required.
       chrome.storage.local.set({ settings }, () => {
         applyThemeState(nextTheme);
-        chrome.runtime.sendMessage({ action: "themeChanged" });
       });
     });
   });
@@ -288,24 +303,12 @@ function initFilterButtons() {
   });
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  const faLink = document.getElementById('fa-stylesheet');
-  if (faLink) {
-    faLink.media = 'all';
-  }
-  chrome.storage.onChanged.addListener(handleStorageChange);
-  window.addEventListener("unload", () => {
-    chrome.storage.onChanged.removeListener(handleStorageChange);
-  });
-  
-  initFilterButtons();
-  
-  document.getElementById("options-btn").addEventListener("click", () => {
-    chrome.runtime.openOptionsPage();
-  });
+function exportPopupData() {
+  const exportBtn = document.getElementById("export-btn");
+  setButtonLoading(exportBtn, true);
 
-  document.getElementById("export-btn").addEventListener("click", () => {
-    chrome.storage.local.get(["timeData"], (result) => {
+  chrome.storage.local.get(["timeData"], (result) => {
+    try {
       const dataStr = JSON.stringify(result.timeData || {}, null, 2);
       const blob = new Blob([dataStr], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -313,16 +316,49 @@ document.addEventListener("DOMContentLoaded", () => {
       a.href = url;
       a.download = `chronos-data-${getTodayString()}.json`;
       a.click();
-    });
+      URL.revokeObjectURL(url);
+      Toast.success("Data exported", 3000);
+    } catch (error) {
+      Toast.error("Export failed: " + error.message, 3000);
+    } finally {
+      setButtonLoading(exportBtn, false);
+    }
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const faLink = document.getElementById('fa-stylesheet');
+  if (faLink) {
+    faLink.media = 'all';
+  }
+
+  chrome.storage.onChanged.addListener(handleStorageChange);
+  window.addEventListener("unload", () => {
+    chrome.storage.onChanged.removeListener(handleStorageChange);
   });
 
-  requestAnimationFrame(() => {
-    initThemeToggle();
-    
-    requestIdleCallback(() => {
-      showCurrentSiteInfo();
-      showSitesRanking("today");
-    }, { timeout: 100 });
+  initFilterButtons();
+
+  document.getElementById("options-btn").addEventListener("click", () => {
+    chrome.runtime.openOptionsPage();
+  });
+
+  document.getElementById("export-btn").addEventListener("click", exportPopupData);
+
+  // Load settings before the first paint so the time format setting applies to
+  // the initial render instead of being applied after it.
+  chrome.storage.local.get(["settings"], (result) => {
+    const settings = result.settings || {};
+    timeFormatSetting = resolveTimeFormat(settings);
+    applyThemeState(settings.theme || "system");
+    bindThemeToggle();
+
+    requestAnimationFrame(() => {
+      requestIdleCallback(() => {
+        showCurrentSiteInfo();
+        showSitesRanking("today");
+      }, { timeout: 100 });
+    });
   });
 
   setInterval(showCurrentSiteInfo, 5000);
