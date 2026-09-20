@@ -102,7 +102,18 @@ scope. They are recorded here so this report stays the single verification recor
   `tests/utils.test.mjs` so the behaviour is intentional and visible rather than
   accidental. Changing it would re-key existing user data, so it was left alone.
 
-### Still outstanding (needs a human at a browser)
+### Manual verification
 
-- Manual re-verification of the popup time-format toggle and the theme cycle.
-- `openspec validate` — the CLI is not vendored in this repository.
+Confirmed by the project owner on 2026-09-20 in Chrome, with the extension reloaded
+through `chrome://extensions/` → "Load unpacked":
+
+- popup time-format toggle
+- theme cycle
+
+These are the two checks the automated suite cannot cover, because they need a real
+extension host.
+
+### Still outstanding
+
+- `openspec validate` — the CLI is not vendored in this repository, so the spec
+  deltas cannot be re-validated locally.

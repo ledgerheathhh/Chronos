@@ -42,7 +42,8 @@
 
 - 6.1–6.5 were verified by hand in Chrome; the evidence is recorded in
   `workflow/validation-report.md`. They are not reproducible in CI because they
-  need a real extension host.
+  need a real extension host. Re-confirmed by the project owner on 2026-09-20
+  after the follow-up defect fixes.
 - 6.6 needs the `openspec` CLI, which is not vendored in this repository.
 - Repeatable coverage lives in `tests/`:
   - `tests/utils.test.mjs` — runtime unit tests for the shared helpers
