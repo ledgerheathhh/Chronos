@@ -1,6 +1,6 @@
 {
   "name": "chronos",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Chrome extension that tracks time spent per website. This file exists only so Node treats the extension sources as ES modules when running the test suite. The extension itself has no build step and no npm dependencies; Chrome loads it directly from manifest.json.",
   "type": "module",
