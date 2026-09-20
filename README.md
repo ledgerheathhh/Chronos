@@ -60,13 +60,17 @@ Chronos uses Chrome's extension API to monitor active tabs and track the time sp
 ## Data Retention
 Daily history older than **90 days** is pruned automatically the next time data is written to storage. All-time totals per domain are kept indefinitely. Export your data before upgrading if you need to keep older per-day history.
 
+## Storage Limits
+Chrome caps `storage.local` at roughly 5 MB unless the `unlimitedStorage` permission is requested, which Chronos deliberately avoids. The footprint stays small because daily history is pruned to 90 days and writes only happen when data actually changed. If a write is still rejected because storage is full, the retention window is halved automatically (down to a 7 day floor) and the write is retried — the extension gives up history depth rather than silently stopping.
+
 ## Technical Implementation
 - **Background Service Worker**: Runs in the background to track tab activity and record time data
 - **Chrome Storage API**: Stores browsing data locally in your browser
 - **Idle Detection API**: Uses `chrome.idle` to pause tracking on idle or screen lock
 - **Alarms API**: Uses `chrome.alarms` for persistence that survives service worker suspension
-- **Shared Modules**: `utils/utils.js` (domain, time formatting, theme, local dates) and `utils/ui-components.js` (modal, toast, loading and empty states)
+- **Shared Modules**: `utils/utils.js` (domain, time formatting, theme, local dates), `utils/usage-stats.js` (period aggregation behind the ranking), and `utils/ui-components.js` (modal, toast, loading, empty and error states)
 - **Design Tokens**: `styles/shared.css` is the single source of truth for colors, spacing, and theming
+- **Favicon Caching**: each site icon is resolved at most once per popup session, so the icon service is not queried again on every refresh
 - **Tab Events API**: Monitors tab switching, updating, and activation
 - **Window Focus Events**: Detects when the browser gains or loses focus
 - **Data Visualization**: Presents statistics in an easy-to-understand format
@@ -76,7 +80,7 @@ Usage data and settings are stored only in your browser's local extension storag
 
 Two caveats are worth knowing, because they do involve third-party requests:
 
-- **Site icons** are fetched from DuckDuckGo's icon service (`icons.duckduckgo.com/ip3/<domain>.ico`) whenever the popup renders a site row. That request reveals which domains you have tracked to DuckDuckGo. Remove the `getFaviconUrl` call in `popup/popup.js` to fall back to the bundled extension icon instead.
+- **Site icons** are fetched from DuckDuckGo's icon service (`icons.duckduckgo.com/ip3/<domain>.ico`) whenever the popup renders a site row. That request reveals which domains you have tracked to DuckDuckGo. Each domain is only requested once per popup session (the result is cached), so opening the popup repeatedly does not keep re-reporting the same sites. Remove the `getFaviconUrl` call in `popup/popup.js` to fall back to the bundled extension icon instead.
 - **Font Awesome and Google Fonts (Sora)** are loaded from CDNs, which exposes your IP address and request timing to those providers.
 
 Neither request carries your time statistics.
@@ -99,7 +103,8 @@ node --test tests/*.test.mjs
 ```
 
 - `tests/utils.test.mjs` — runtime unit tests for the shared helpers (local date keys, week/month boundaries, time formatting, domain extraction)
-- `tests/ui-optimization.test.mjs` — static assertions over the source (design tokens, stylesheet order, loading states, accessibility wiring, plus regression guards for the local-date and time-format fixes)
+- `tests/usage-stats.test.mjs` — runtime unit tests for the period aggregation behind the site ranking
+- `tests/ui-optimization.test.mjs` — static assertions over the source (design tokens, stylesheet order, loading states, accessibility wiring, plus regression guards for the local-date, time-format and error-state fixes)
 - `tests/ui-harness.html` — open in a browser to exercise modal, toast, and loading states by hand
 
 ## License

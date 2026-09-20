@@ -117,3 +117,81 @@ extension host.
 
 - `openspec validate` — the CLI is not vendored in this repository, so the spec
   deltas cannot be re-validated locally.
+
+---
+
+## Addendum 2: Optimization Pass
+
+A second pass targeted the popup's runtime behaviour and the parts of the codebase
+that no test could reach.
+
+### Changed
+
+1. **Extracted the period aggregation.** The today/week/month/all maths was inline in
+   `showSitesRanking`, entangled with DOM rendering and therefore untestable. It now
+   lives in `utils/usage-stats.js` as `sumDailySince`, `getTimeForPeriod`,
+   `rankSitesByPeriod` and `paginateRankedRows`, covered by 12 runtime tests. Ranking
+   ties now break on domain name, so the order is stable between renders instead of
+   following object key order.
+
+2. **Fixed a Manifest V3 CSP violation in `ErrorState`.** It built its retry button as
+   `onclick="(${retryFn})()"`. Extension pages run under `script-src 'self'`, which
+   blocks inline event handler attributes outright, and an interpolated function
+   source could not reach module scope even if it were allowed to run. The button is
+   now created with DOM APIs and wired through `addEventListener`. The `retryFn`
+   parameter became `onRetry` and now expects a real function.
+
+3. **Fixed a request storm against the favicon service.** `loadFavicon` created a fresh
+   `Image` and issued a new request on every call, while the current-site card
+   refreshes every 5 seconds and the ranking re-renders on every filter change. A
+   per-session cache now resolves each domain once, and the 2 second fallback timer is
+   cleared on settle instead of firing after every success.
+
+4. **Fixed a permanently stuck skeleton.** `showCurrentSiteInfo` is the only thing that
+   reveals the current-site card, but its catch block only logged. Any failure left the
+   skeleton on screen forever. It now reveals the card, renders `--` rather than
+   misleading zeros, and reports the outage once per failure streak instead of on every
+   poll.
+
+5. **Wired up the previously unused state components.** `LoadingState`, `ErrorState` and
+   `EmptyState` were defined but referenced nowhere, and the project's own
+   `workflow/source-spec.md` requires the latter two. The ranking now shows `ErrorState`
+   with a working Retry on failure, and `EmptyState` for a period with no data. This
+   also removed the last unstyled element: the `<div class="no-data">` it replaced had
+   **no CSS rule anywhere in the project**.
+
+6. **Made storage writes fail-safe.** `saveTimeDataToStorage` awaited
+   `chrome.storage.local.set` with no error handling, so a rejected write surfaced as an
+   unhandled rejection and persistence stopped silently. Failures are now caught,
+   `isDirty` is left set so the next alarm retries, and a quota error halves the
+   retention window (90 → 45 → 22 → 11 → 7 day floor) before retrying once.
+
+7. **Removed the remaining dead code.** The unused `fallbackIcon` image preload and the
+   empty `if (!sitesListElement.querySelector(".site-row")) {}` block. Ranking rows are
+   now built with DOM APIs rather than `innerHTML`, so no browsing data is ever parsed
+   as markup.
+
+### Verification
+
+- `node --test tests/*.test.mjs` — 39 tests across 3 files, passing on both Node 20.11.1
+  and Node 22.22.2 (15 static assertions, 12 usage-stats tests, 12 utils tests).
+- `node --check` passed on all six modules.
+
+### Found while fixing, deliberately not changed
+
+- **Shared button classes are split across pages.** The `.primary-btn` / `.danger-btn`
+  base rules live in `options/options.css` and `.btn-icon` in `popup/popup.css`, while
+  the matching `.loading` / `:disabled` rules live in `styles/shared.css`. Any shared
+  component rendering `.primary-btn` inside the popup therefore comes out unstyled. The
+  new state block sidesteps this by using `.btn .btn-primary`, which are in
+  `shared.css`. Consolidating the button layer is a follow-up, since it is a visual
+  change that needs a manual pass.
+- **Importing the same file twice doubles your data.** `importData` adds `totalTime`,
+  `visits` and every daily bucket onto the existing values, so re-importing the same
+  export inflates every number. Left as-is because changing it is a data-semantics
+  decision, not a defect fix.
+
+### Needs a manual pass
+
+- The new empty and error states, and the favicon cache, in Chrome with the extension
+  reloaded as unpacked.

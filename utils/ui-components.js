@@ -30,40 +30,99 @@ export const LoadingState = {
   }
 };
 
+/**
+ * Shared renderer for the empty / error placeholder blocks.
+ *
+ * Built with DOM APIs rather than innerHTML: extension pages run under the
+ * Manifest V3 default CSP (`script-src 'self'`), which blocks inline event
+ * handler attributes such as onclick. Any interactive control therefore has to
+ * be wired with addEventListener. Using textContent also means a message can
+ * never be interpreted as markup.
+ */
+function renderStateBlock(element, options) {
+  const {
+    icon,
+    iconOpacity = 0.8,
+    color,
+    message,
+    submessage = '',
+    actionLabel = '',
+    onAction = null,
+  } = options;
+
+  element.textContent = '';
+
+  const block = document.createElement('div');
+  block.style.textAlign = 'center';
+  block.style.padding = '40px 20px';
+  block.style.color = color;
+
+  const iconElement = document.createElement('i');
+  iconElement.className = `fas ${icon}`;
+  iconElement.setAttribute('aria-hidden', 'true');
+  iconElement.style.fontSize = '48px';
+  iconElement.style.marginBottom = '16px';
+  iconElement.style.opacity = String(iconOpacity);
+  block.appendChild(iconElement);
+
+  const messageElement = document.createElement('div');
+  messageElement.style.fontSize = '16px';
+  messageElement.style.fontWeight = '500';
+  if (submessage) messageElement.style.marginBottom = '8px';
+  messageElement.textContent = message;
+  block.appendChild(messageElement);
+
+  if (submessage) {
+    const submessageElement = document.createElement('div');
+    submessageElement.style.fontSize = '14px';
+    submessageElement.style.opacity = '0.8';
+    submessageElement.textContent = submessage;
+    block.appendChild(submessageElement);
+  }
+
+  if (actionLabel && typeof onAction === 'function') {
+    const actionButton = document.createElement('button');
+    actionButton.type = 'button';
+    // .btn / .btn-primary live in shared.css, which both pages load. The
+    // .primary-btn variant is only defined in options.css, so using it here
+    // would leave this button unstyled when the state renders in the popup.
+    actionButton.className = 'btn btn-primary';
+    actionButton.textContent = actionLabel;
+    actionButton.style.marginTop = '16px';
+    actionButton.addEventListener('click', onAction);
+    block.appendChild(actionButton);
+  }
+
+  element.appendChild(block);
+}
+
 export const ErrorState = {
-  show(element, message = 'Something went wrong', retryFn = null) {
-    const retryButton = retryFn ? `
-      <button onclick="(${retryFn})()" style="
-        margin-top: 16px;
-        padding: 8px 16px;
-        background-color: var(--primary-color);
-        color: white;
-        border: none;
-        border-radius: var(--radius-sm);
-        cursor: pointer;
-        font-size: 14px;
-      ">Retry</button>
-    ` : '';
-    
-    element.innerHTML = `
-      <div style="text-align: center; padding: 40px 20px; color: var(--error-color, #e74c3c);">
-        <i class="fas fa-exclamation-circle" style="font-size: 48px; margin-bottom: 16px; opacity: 0.8;"></i>
-        <div style="font-size: 16px; font-weight: 500;">${message}</div>
-        ${retryButton}
-      </div>
-    `;
+  /**
+   * @param {HTMLElement} element container to render into
+   * @param {string} [message]
+   * @param {Function|null} [onRetry] real callback, wired via addEventListener
+   */
+  show(element, message = 'Something went wrong', onRetry = null) {
+    renderStateBlock(element, {
+      icon: 'fa-exclamation-circle',
+      iconOpacity: 0.8,
+      color: 'var(--error-color, #e74c3c)',
+      message,
+      actionLabel: typeof onRetry === 'function' ? 'Retry' : '',
+      onAction: onRetry,
+    });
   }
 };
 
 export const EmptyState = {
   show(element, message = 'No data available', submessage = '') {
-    element.innerHTML = `
-      <div style="text-align: center; padding: 40px 20px; color: var(--text-light);">
-        <i class="fas fa-inbox" style="font-size: 48px; margin-bottom: 16px; opacity: 0.5;"></i>
-        <div style="font-size: 16px; font-weight: 500; margin-bottom: 8px;">${message}</div>
-        ${submessage ? `<div style="font-size: 14px; opacity: 0.8;">${submessage}</div>` : ''}
-      </div>
-    `;
+    renderStateBlock(element, {
+      icon: 'fa-inbox',
+      iconOpacity: 0.5,
+      color: 'var(--text-light)',
+      message,
+      submessage,
+    });
   }
 };
 

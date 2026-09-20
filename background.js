@@ -12,12 +12,17 @@ let currentTab = {
 let timeDataCache = {};
 let isDirty = false; // Flag to track if cache needs saving
 
-const RETENTION_DAYS = 90;
+const DEFAULT_RETENTION_DAYS = 90;
+const MIN_RETENTION_DAYS = 7;
 const PERSISTENCE_ALARM_NAME = "chronos-persist";
 const PERSISTENCE_INTERVAL_MINUTES = 1;
 
+// Lowered automatically when storage reports a quota error, so the extension
+// degrades its history window instead of silently failing to persist anything.
+let retentionDays = DEFAULT_RETENTION_DAYS;
+
 function pruneDailyHistory() {
-  const cutoff = Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const cutoffString = getLocalDateString(new Date(cutoff));
 
   Object.values(timeDataCache).forEach((domainEntry) => {
@@ -30,13 +35,43 @@ function pruneDailyHistory() {
   });
 }
 
-// Function to save timeDataCache to chrome.storage.local
+function isQuotaError(error) {
+  return /quota/i.test(String((error && error.message) || error));
+}
+
+// Persist the in-memory cache. isDirty is only cleared on success, so a failed
+// write is retried by the next alarm instead of being dropped for good.
 async function saveTimeDataToStorage() {
   if (!isDirty) return;
   pruneDailyHistory();
-  await chrome.storage.local.set({ timeData: timeDataCache });
-  isDirty = false;
-  console.log("Data saved to storage.");
+
+  try {
+    await chrome.storage.local.set({ timeData: timeDataCache });
+    isDirty = false;
+  } catch (error) {
+    console.error("Chronos: failed to persist time data:", error);
+
+    if (!isQuotaError(error)) return;
+
+    const nextRetention = Math.max(
+      MIN_RETENTION_DAYS,
+      Math.floor(retentionDays / 2),
+    );
+    if (nextRetention === retentionDays) return;
+
+    console.warn(
+      `Chronos: storage quota exceeded, reducing history retention from ${retentionDays} to ${nextRetention} days`,
+    );
+    retentionDays = nextRetention;
+    pruneDailyHistory();
+
+    try {
+      await chrome.storage.local.set({ timeData: timeDataCache });
+      isDirty = false;
+    } catch (retryError) {
+      console.error("Chronos: retry after pruning also failed:", retryError);
+    }
+  }
 }
 
 // Update the usage time of the current tab

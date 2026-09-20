@@ -1,18 +1,21 @@
-import {
-  extractDomain,
-  formatTime,
-  getTodayString,
-  getStartOfWeek,
-  getStartOfMonth,
-  applyTheme,
-} from "../utils/utils.js";
+import { extractDomain, formatTime, getTodayString, applyTheme } from "../utils/utils.js";
 
-import { Toast, debounce } from "../utils/ui-components.js";
+import {
+  getTimeForPeriod,
+  paginateRankedRows,
+  rankSitesByPeriod,
+} from "../utils/usage-stats.js";
+
+import { EmptyState, ErrorState, Toast, debounce } from "../utils/ui-components.js";
 
 const fallbackIconPath = "../icons/icon48.png";
+const MAX_VISIBLE_ITEMS = 5;
 
 // Mirrors settings.timeFormat; "compact" => "1h 30m", "detailed" => "1h 30m 45s"
 let timeFormatSetting = "compact";
+
+// Set once per outage so the 5 second poll does not spam toasts.
+let hasReportedSiteError = false;
 
 function setButtonLoading(button, isLoading) {
   button.classList.toggle("loading", isLoading);
@@ -24,205 +27,214 @@ function getFaviconUrl(domain) {
   return `https://icons.duckduckgo.com/ip3/${domain}.ico`;
 }
 
-const fallbackIcon = new Image();
-fallbackIcon.src = fallbackIconPath;
+// domain -> resolved src, so each domain is probed at most once per popup
+// session. Without this, every 5 second refresh of the current-site card and
+// every ranking re-render fired a fresh request at the favicon service.
+const faviconCache = new Map();
 
 function loadFavicon(imgElement, domain) {
   if (!domain) {
     imgElement.src = fallbackIconPath;
     return;
   }
-  
-  const faviconUrl = getFaviconUrl(domain);
-  const testImg = new Image();
-  
-  testImg.onload = () => {
-    if (testImg.naturalWidth > 1 && testImg.naturalHeight > 1) {
-      imgElement.src = faviconUrl;
-    } else {
-      imgElement.src = fallbackIconPath;
-    }
-  };
-  
-  testImg.onerror = () => {
-    imgElement.src = fallbackIconPath;
-  };
-  
-  setTimeout(() => {
-    if (!testImg.complete) {
-      imgElement.src = fallbackIconPath;
-    }
-  }, 2000);
-  
-  testImg.src = faviconUrl;
-}
 
-// Display current website information with error handling
-async function showCurrentSiteInfo() {
-  try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const domainElement = document.getElementById("current-domain");
-    const faviconElement = document.getElementById("current-favicon");
-    const skeletonElement = document.getElementById("current-skeleton");
-    const contentElement = document.getElementById("current-content");
-
-    if (tabs.length === 0) {
-      skeletonElement.style.display = "none";
-      contentElement.style.display = "block";
-      return;
-    }
-
-    const url = tabs[0].url;
-    const domain = extractDomain(url);
-
-    if (!domain) {
-      domainElement.textContent = "New Tab or Local Page";
-      faviconElement.src = fallbackIconPath;
-      skeletonElement.style.display = "none";
-      contentElement.style.display = "block";
-      return;
-    }
-
-    requestAnimationFrame(() => {
-      domainElement.textContent = domain;
-      loadFavicon(faviconElement, domain);
-    });
-
-    const response = await chrome.runtime.sendMessage({ action: "getTimeData" });
-    const timeData = response.timeData || {};
-    const siteData = timeData[domain];
-
-    requestAnimationFrame(() => {
-      skeletonElement.style.display = "none";
-      contentElement.style.display = "block";
-
-      if (!siteData) {
-        updateStat("today-time", 0);
-        updateStat("total-time", 0);
-        document.getElementById("visit-count").textContent = "0";
-        return;
-      }
-
-      const today = getTodayString();
-      const todayTime = siteData.daily && siteData.daily[today] ? siteData.daily[today] : 0;
-
-      updateStat("today-time", todayTime);
-      updateStat("total-time", siteData.totalTime);
-      document.getElementById("visit-count").textContent = siteData.visits;
-    });
-  } catch (error) {
-    console.error("Error showing current site info:", error);
+  const cached = faviconCache.get(domain);
+  if (cached) {
+    imgElement.src = cached;
+    return;
   }
+
+  const faviconUrl = getFaviconUrl(domain);
+  const probe = new Image();
+  let settled = false;
+  let timeoutId;
+
+  const settle = (src) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timeoutId);
+    faviconCache.set(domain, src);
+    imgElement.src = src;
+  };
+
+  probe.onload = () => {
+    const usable = probe.naturalWidth > 1 && probe.naturalHeight > 1;
+    settle(usable ? faviconUrl : fallbackIconPath);
+  };
+
+  probe.onerror = () => settle(fallbackIconPath);
+
+  timeoutId = setTimeout(() => settle(fallbackIconPath), 2000);
+
+  probe.src = faviconUrl;
 }
 
 function formatBySetting(milliseconds) {
   return formatTime(milliseconds, timeFormatSetting === "compact");
 }
 
-function updateStat(id, time) {
-  document.getElementById(id).textContent = formatBySetting(time);
-  document.getElementById(id).title = formatTime(time, false);
+function setStatText(id, text, title) {
+  const element = document.getElementById(id);
+  element.textContent = text;
+  if (title !== undefined) element.title = title;
 }
 
-// Display website ranking with charts
+function updateStat(id, time) {
+  setStatText(id, formatBySetting(time), formatTime(time, false));
+}
+
+// Shown when the numbers are genuinely unknown, which is more honest than
+// rendering zeros that look like real measurements.
+function showStatsUnavailable() {
+  setStatText("today-time", "--", "");
+  setStatText("total-time", "--", "");
+  setStatText("visit-count", "--", "");
+}
+
+// Display current website information, degrading gracefully when the background
+// service worker cannot be reached.
+async function showCurrentSiteInfo() {
+  const skeletonElement = document.getElementById("current-skeleton");
+  const contentElement = document.getElementById("current-content");
+
+  const revealContent = () => {
+    skeletonElement.style.display = "none";
+    contentElement.style.display = "block";
+  };
+
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+
+    if (tabs.length === 0) {
+      revealContent();
+      return;
+    }
+
+    const domain = extractDomain(tabs[0].url);
+
+    if (!domain) {
+      revealContent();
+      document.getElementById("current-domain").textContent = "New Tab or Local Page";
+      document.getElementById("current-favicon").src = fallbackIconPath;
+      showStatsUnavailable();
+      return;
+    }
+
+    const response = await chrome.runtime.sendMessage({ action: "getTimeData" });
+    const timeData = (response && response.timeData) || {};
+    const siteData = timeData[domain];
+
+    hasReportedSiteError = false;
+
+    requestAnimationFrame(() => {
+      revealContent();
+      document.getElementById("current-domain").textContent = domain;
+      loadFavicon(document.getElementById("current-favicon"), domain);
+
+      if (!siteData) {
+        updateStat("today-time", 0);
+        updateStat("total-time", 0);
+        setStatText("visit-count", "0");
+        return;
+      }
+
+      updateStat("today-time", getTimeForPeriod(siteData, "today"));
+      updateStat("total-time", siteData.totalTime || 0);
+      setStatText("visit-count", String(siteData.visits || 0));
+    });
+  } catch (error) {
+    console.error("Error showing current site info:", error);
+
+    // This function is the only thing that reveals the card, so without an
+    // explicit reveal a failed fetch would leave the skeleton on screen
+    // forever. Report once per outage instead of on every 5 second poll.
+    revealContent();
+    showStatsUnavailable();
+
+    if (!hasReportedSiteError) {
+      hasReportedSiteError = true;
+      Toast.error("Could not reach the tracking service", 4000);
+    }
+  }
+}
+
+// Display the site ranking for the selected period.
 async function showSitesRanking(filter = "today") {
   const sitesListElement = document.getElementById("sites-list");
   const expandBtnElement = document.getElementById("expand-btn");
 
-  // Keep skeletons if first load, otherwise content updates in place
-  if (!sitesListElement.querySelector(".site-row")) {
-    // Skeletons are already there by default in HTML
-  }
-
-  const response = await chrome.runtime.sendMessage({ action: "getTimeData" });
-  const timeData = response.timeData || {};
-  let filteredData = [];
-
-  const today = getTodayString();
-  const startOfWeek = getStartOfWeek();
-  const startOfMonth = getStartOfMonth();
-
-  // Process data based on filter
-  for (const domain in timeData) {
-    const siteData = timeData[domain];
-    let time = 0;
-
-    if (filter === "today") {
-      time =
-        siteData.daily && siteData.daily[today] ? siteData.daily[today] : 0;
-    } else if (filter === "week") {
-      if (siteData.daily) {
-        for (const date in siteData.daily) {
-          if (date >= startOfWeek) time += siteData.daily[date];
-        }
-      }
-    } else if (filter === "month") {
-      if (siteData.daily) {
-        for (const date in siteData.daily) {
-          if (date >= startOfMonth) time += siteData.daily[date];
-        }
-      }
-    } else {
-      // all
-      time = siteData.totalTime;
-    }
-
-    if (time > 0) {
-      filteredData.push({ domain, time });
-    }
-  }
-
-  filteredData.sort((a, b) => b.time - a.time);
-
-  if (filteredData.length === 0) {
-    sitesListElement.innerHTML = '<div class="no-data">No data for this period</div>';
+  let rows;
+  try {
+    const response = await chrome.runtime.sendMessage({ action: "getTimeData" });
+    rows = rankSitesByPeriod(response && response.timeData, filter);
+  } catch (error) {
+    console.error("Error loading site ranking:", error);
     expandBtnElement.style.display = "none";
+    ErrorState.show(sitesListElement, "Could not load your site ranking", () =>
+      showSitesRanking(filter),
+    );
     return;
   }
 
-  const MAX_VISIBLE_ITEMS = 5;
+  if (rows.length === 0) {
+    expandBtnElement.style.display = "none";
+    EmptyState.show(
+      sitesListElement,
+      "No data for this period",
+      "Browse a few sites and check back",
+    );
+    return;
+  }
+
   const isExpanded = expandBtnElement.getAttribute("data-expanded") === "true";
-  const displayData = isExpanded ? filteredData : filteredData.slice(0, MAX_VISIBLE_ITEMS);
-  const maxTime = filteredData[0].time;
+  const { visible, hasMore } = paginateRankedRows(rows, {
+    expanded: isExpanded,
+    maxVisible: MAX_VISIBLE_ITEMS,
+  });
+  const maxTime = rows[0].time;
 
   requestAnimationFrame(() => {
     const fragment = document.createDocumentFragment();
-    
-    displayData.forEach((item) => {
+
+    visible.forEach((item) => {
       const percentage = Math.max((item.time / maxTime) * 100, 2);
+
       const row = document.createElement("div");
       row.className = "site-row";
       row.title = `${item.domain}: ${formatTime(item.time, false)}`;
-      
+
       const progressBg = document.createElement("div");
       progressBg.className = "site-progress-bg";
       progressBg.style.width = `${percentage}%`;
-      
+
       const img = document.createElement("img");
       img.className = "site-icon";
+      img.alt = "";
+      img.decoding = "async";
       loadFavicon(img, item.domain);
-      
+
       const siteInfo = document.createElement("div");
       siteInfo.className = "site-info";
-      siteInfo.innerHTML = `
-        <span class="site-name">${item.domain}</span>
-        <span class="site-duration">${formatBySetting(item.time)}</span>
-      `;
-      
-      row.appendChild(progressBg);
-      row.appendChild(img);
-      row.appendChild(siteInfo);
+
+      const name = document.createElement("span");
+      name.className = "site-name";
+      name.textContent = item.domain;
+
+      const duration = document.createElement("span");
+      duration.className = "site-duration";
+      duration.textContent = formatBySetting(item.time);
+
+      siteInfo.append(name, duration);
+      row.append(progressBg, img, siteInfo);
       fragment.appendChild(row);
     });
 
-    sitesListElement.innerHTML = "";
+    sitesListElement.textContent = "";
     sitesListElement.appendChild(fragment);
 
-    if (filteredData.length > MAX_VISIBLE_ITEMS) {
-      expandBtnElement.style.display = "block";
+    expandBtnElement.style.display = hasMore ? "block" : "none";
+    if (hasMore) {
       expandBtnElement.textContent = isExpanded ? "Show Less" : "Show More";
-    } else {
-      expandBtnElement.style.display = "none";
     }
   });
 }

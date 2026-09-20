@@ -104,15 +104,20 @@ test("modal component is labelled and keyboard accessible", () => {
   assert.match(uiComponents, /\.focus\(\)/);
 });
 
-test("popup derives week and month boundaries from local dates", () => {
+test("period aggregation uses local date boundaries", () => {
   const popupJs = readProjectFile("popup/popup.js");
+  const usageStatsJs = readProjectFile("utils/usage-stats.js");
 
-  assert.doesNotMatch(popupJs, /toISOString/);
+  // The popup delegates the period maths to the shared module...
   assert.match(
     popupJs,
-    /import\s+\{[\s\S]*?getStartOfWeek[\s\S]*?\}\s+from\s+"\.\.\/utils\/utils\.js"/,
+    /import\s+\{[\s\S]*?rankSitesByPeriod[\s\S]*?\}\s+from\s+"\.\.\/utils\/usage-stats\.js"/,
   );
-  assert.match(popupJs, /getStartOfMonth\(/);
+  // ...and no source file derives a date key from UTC.
+  assert.doesNotMatch(popupJs, /toISOString/);
+  assert.doesNotMatch(usageStatsJs, /toISOString/);
+  assert.match(usageStatsJs, /getStartOfWeek/);
+  assert.match(usageStatsJs, /getStartOfMonth/);
 });
 
 test("popup honours the time format setting instead of hardcoding compact", () => {
@@ -146,4 +151,52 @@ test("shared.css no longer ships the retired status-message styles", () => {
 
   assert.doesNotMatch(sharedCss, /\.status-message/);
   assert.doesNotMatch(sharedCss, /@keyframes fadeIn/);
+});
+
+test("popup wires the shared empty and error states", () => {
+  const popupJs = readProjectFile("popup/popup.js");
+
+  assert.match(
+    popupJs,
+    /import\s+\{[^}]*EmptyState[^}]*\}\s+from\s+"\.\.\/utils\/ui-components\.js"/s,
+  );
+  assert.match(popupJs, /EmptyState\.show\(/);
+  assert.match(popupJs, /ErrorState\.show\(/);
+  // The placeholder div this replaced had no CSS rule anywhere in the project.
+  assert.doesNotMatch(popupJs, /class="no-data"/);
+});
+
+test("error state does not rely on inline event handler attributes", () => {
+  const uiComponents = readProjectFile("utils/ui-components.js");
+
+  // Manifest V3 extension pages run under script-src 'self', which blocks
+  // onclick="" attributes outright, and a handler string cannot reach module
+  // scope anyway. Interactive controls must be wired with addEventListener.
+  assert.doesNotMatch(uiComponents, /onclick\s*=\s*["']/);
+  assert.match(uiComponents, /addEventListener\(["']click["']/);
+  // .btn / .btn-primary live in shared.css, which both pages load.
+  // .primary-btn is only defined in options.css, so a state block rendered in
+  // the popup would come out unstyled.
+  assert.doesNotMatch(uiComponents, /className = ['"]primary-btn['"]/);
+  assert.match(uiComponents, /className = ['"]btn btn-primary['"]/);
+});
+
+test("favicon lookups are cached per popup session", () => {
+  const popupJs = readProjectFile("popup/popup.js");
+
+  assert.match(popupJs, /const faviconCache = new Map\(\)/);
+  assert.match(popupJs, /faviconCache\.get\(/);
+  assert.match(popupJs, /faviconCache\.set\(/);
+  // The probe timeout must be cleared, otherwise it fires after every success.
+  assert.match(popupJs, /clearTimeout\(/);
+});
+
+test("background persists defensively and degrades on quota errors", () => {
+  const backgroundJs = readProjectFile("background.js");
+
+  assert.match(backgroundJs, /isQuotaError/);
+  assert.match(backgroundJs, /MIN_RETENTION_DAYS/);
+  // isDirty must survive a failed write so the next alarm retries.
+  assert.doesNotMatch(backgroundJs, /const RETENTION_DAYS/);
+  assert.match(backgroundJs, /let retentionDays/);
 });
