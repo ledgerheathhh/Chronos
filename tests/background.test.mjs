@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // Exercise the actual worker listeners with a local clock and isolated storage.
-async function worker(t, start = new Date(2026, 5, 1, 12), state = "active") {
+async function worker(t, start = new Date(2026, 5, 1, 12), state = "active", load = async () => ({})) {
   let now = start.getTime();
   t.mock.method(Date, "now", () => now);
   const events = {};
@@ -19,7 +19,7 @@ async function worker(t, start = new Date(2026, 5, 1, 12), state = "active") {
     alarms: { onAlarm: event("alarm"), get: async () => ({}) },
     runtime: { onMessage: event("message"), onSuspend: event("suspend") },
     storage: { local: {
-      get: async () => ({}),
+      get: load,
       set: async ({ timeData }) => writes.push(structuredClone(timeData)),
     } },
   };
@@ -149,7 +149,7 @@ test("ranking sends only visible rows and keeps the full order on expand", async
   for (let i = 1; i <= 6; i++) {
     data[`s${i}.example`] = { totalTime: i * 1000, daily: {} };
   }
-  await w.message("updateTimeDataCache", { data });
+  await w.message("importTimeData", { data });
   const rows = Object.keys(data).reverse().map((domain) => ({ domain, time: data[domain].totalTime }));
   assert.deepEqual(await w.message("getRanking", { period: "all" }), {
     visible: rows.slice(0, 5), hasMore: true,
@@ -166,11 +166,69 @@ test("history pruning runs again after import and when the cutoff advances", asy
   const w = await worker(t);
   const data = { "old.example": { daily: { "2020-01-01": 5, "2026-03-03": 10 } } };
   for (let i = 0; i < 2; i++) {
-    await w.message("updateTimeDataCache", { data: structuredClone(data) });
+    await w.message("importTimeData", { data: structuredClone(data) });
     await w.alarm();
-    assert.deepEqual(w.writes.at(-1)["old.example"].daily, { "2026-03-03": 10 });
+    assert.equal(w.writes.length, i + 1);
+    assert.deepEqual(w.writes.at(-1)["old.example"].daily, { "2026-03-03": 10 * (i + 1) });
   }
   w.advance(86400000);
   await w.alarm();
   assert.deepEqual(w.writes.at(-1)["old.example"].daily, {});
+});
+
+test("imports merge unsaved time and serialize concurrent requests", async (t) => {
+  const w = await worker(t);
+  w.advance(5000);
+  const data = { "example.org": { totalTime: 1000, visits: 1 } };
+  const results = await Promise.all([w.message("importTimeData", { data }), w.message("importTimeData", { data })]);
+  assert.deepEqual(results.map((r) => r.status), ["success", "success"]);
+  assert.equal(w.writes.at(-1)["example.org"].totalTime, 7000);
+  assert.equal((await w.message("getSiteData")).siteData.visits, 2);
+});
+
+test("failed imports and clears leave live data intact and never retry the failed action", async (t) => {
+  const w = await worker(t);
+  w.advance(5000);
+  const save = chrome.storage.local.set;
+  chrome.storage.local.set = async () => { throw new Error("write failed"); };
+  assert.equal((await w.message("clearTimeDataCache")).status, "error");
+  const data = { "example.org": { totalTime: 1000 } };
+  assert.equal((await w.message("importTimeData", { data })).status, "error");
+  chrome.storage.local.set = save;
+  await w.alarm();
+  assert.equal(w.writes.at(-1)["example.org"].totalTime, 5000);
+});
+
+test("invalid imports do not touch storage", async (t) => {
+  const w = await worker(t);
+  const response = await w.message("importTimeData", { data: { hello: null, foo: "bad" } });
+  assert.equal(response.status, "error");
+  assert.equal(w.writes.length, 0);
+});
+
+test("time tracked during an import survives its write", async (t) => {
+  const w = await worker(t);
+  let finish;
+  const save = chrome.storage.local.set;
+  chrome.storage.local.set = () => new Promise((resolve) => { finish = resolve; });
+  const pending = w.message("importTimeData", { data: { "example.org": { totalTime: 1000 } } });
+  await new Promise(setImmediate);
+  w.advance(2000);
+  await w.message("getSiteData");
+  finish();
+  await pending;
+  chrome.storage.local.set = save;
+  await w.alarm();
+  assert.equal(w.writes.at(-1)["example.org"].totalTime, 3000);
+});
+
+test("a failed initial read cannot overwrite or export an empty snapshot", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = await worker(t, undefined, undefined, async () => { throw new Error("read failed"); });
+  w.advance(5000);
+  await w.alarm();
+  assert.equal((await w.message("importTimeData", { data: { a: { visits: 1 } } })).status, "error");
+  assert.equal((await w.message("clearTimeDataCache")).status, "error");
+  assert.ok((await w.message("getTimeData")).error);
+  assert.equal(w.writes.length, 0);
 });

@@ -1,5 +1,6 @@
-import { extractDomain, formatTime, getTodayString, applyTheme } from "../utils/utils.js";
+import { extractDomain, formatTime, applyTheme } from "../utils/utils.js";
 
+import { downloadUsageData } from "../utils/usage-data.js";
 import { getTimeForPeriod } from "../utils/usage-stats.js";
 
 import { EmptyState, ErrorState, Toast, debounce } from "../utils/ui-components.js";
@@ -314,27 +315,17 @@ function initFilterButtons() {
   });
 }
 
-function exportPopupData() {
+async function exportPopupData() {
   const exportBtn = document.getElementById("export-btn");
   setButtonLoading(exportBtn, true);
-
-  chrome.storage.local.get(["timeData"], (result) => {
-    try {
-      const dataStr = JSON.stringify(result.timeData || {}, null, 2);
-      const blob = new Blob([dataStr], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `chronos-data-${getTodayString()}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      Toast.success("Data exported", 3000);
-    } catch (error) {
-      Toast.error("Export failed: " + error.message, 3000);
-    } finally {
-      setButtonLoading(exportBtn, false);
-    }
-  });
+  try {
+    await downloadUsageData();
+    Toast.success("Data exported", 3000);
+  } catch (error) {
+    Toast.error("Export failed: " + error.message, 3000);
+  } finally {
+    setButtonLoading(exportBtn, false);
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {

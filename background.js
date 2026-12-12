@@ -1,5 +1,6 @@
 import { extractDomain, getLocalDateString } from "./utils/utils.js";
 import { paginateRankedRows, rankSitesByPeriod } from "./utils/usage-stats.js";
+import { mergeTimeData, sanitizeImportedTimeData } from "./utils/data-portability.js";
 
 // Store information about the current active tab
 let currentTab = {
@@ -37,15 +38,23 @@ const PERSISTENCE_INTERVAL_MINUTES = 1;
 let retentionDays = DEFAULT_RETENTION_DAYS;
 
 let lastPrunedCutoff;
+let loadFailed = false;
+let writeQueue = Promise.resolve();
 
-function pruneDailyHistory() {
+// A failed request must not block subsequent writes.
+function enqueueWrite(task) {
+  const result = writeQueue.then(task);
+  writeQueue = result.catch(() => {});
+  return result;
+}
+
+function pruneDailyHistory(data = timeDataCache) {
   const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const cutoffString = getLocalDateString(new Date(cutoff));
 
-  // Only imports can add old buckets between changes to the cutoff.
-  if (lastPrunedCutoff === cutoffString) return;
+  if (data === timeDataCache && lastPrunedCutoff === cutoffString) return cutoffString;
 
-  Object.values(timeDataCache).forEach((domainEntry) => {
+  Object.values(data).forEach((domainEntry) => {
     if (!domainEntry || !domainEntry.daily) return;
     Object.keys(domainEntry.daily).forEach((dateKey) => {
       if (dateKey < cutoffString) {
@@ -53,7 +62,7 @@ function pruneDailyHistory() {
       }
     });
   });
-  lastPrunedCutoff = cutoffString;
+  return cutoffString;
 }
 
 function isQuotaError(error) {
@@ -62,7 +71,7 @@ function isQuotaError(error) {
 
 // Clear the flag before dispatch so edits during the write stay dirty.
 async function writeSnapshot() {
-  pruneDailyHistory();
+  lastPrunedCutoff = pruneDailyHistory();
   isDirty = false;
   try {
     await chrome.storage.local.set({ timeData: timeDataCache });
@@ -72,21 +81,27 @@ async function writeSnapshot() {
   }
 }
 
-async function saveTimeDataToStorage() {
-  if (!isDirty) return;
+function saveTimeDataToStorage() {
+  return enqueueWrite(persistTimeData);
+}
+
+async function persistTimeData() {
+  if (loadFailed) return false;
+  if (!isDirty) return true;
 
   try {
     await writeSnapshot();
+    return true;
   } catch (error) {
     console.error("Chronos: failed to persist time data:", error);
 
-    if (!isQuotaError(error)) return;
+    if (!isQuotaError(error)) return false;
 
     const nextRetention = Math.max(
       MIN_RETENTION_DAYS,
       Math.floor(retentionDays / 2),
     );
-    if (nextRetention === retentionDays) return;
+    if (nextRetention === retentionDays) return false;
 
     console.warn(
       `Chronos: storage quota exceeded, reducing history retention from ${retentionDays} to ${nextRetention} days`,
@@ -95,8 +110,10 @@ async function saveTimeDataToStorage() {
 
     try {
       await writeSnapshot();
+      return true;
     } catch (retryError) {
       console.error("Chronos: retry after pruning also failed:", retryError);
+      return false;
     }
   }
 }
@@ -300,6 +317,47 @@ function respondWithSiteData(message, sendResponse) {
   });
 }
 
+async function changeUsageData(message) {
+  if (loadFailed) throw new Error("Could not load saved data. Please reload the extension.");
+  if (message.action === "clearTimeDataCache") {
+    await chrome.storage.local.set({ timeData: {} });
+    timeDataCache = {};
+    if (currentTab.startTime !== null) currentTab.startTime = Date.now();
+    isDirty = false;
+    return;
+  }
+
+  updateTimeSpent();
+  if (message.action === "saveTimeData") {
+    if (!(await persistTimeData())) throw new Error("Could not save usage data.");
+    return;
+  }
+
+  const imported = sanitizeImportedTimeData(message.data);
+  if (!Object.keys(imported).length) throw new Error("No usable site data found in this file.");
+
+  // Publish only after a successful write. Keep tracking against the live
+  // cache while storage is pending, and reapply the import if it changed.
+  const merged = mergeTimeData(timeDataCache, imported);
+  const cutoff = pruneDailyHistory(merged);
+  const wasDirty = isDirty;
+  isDirty = false;
+  try {
+    await chrome.storage.local.set({ timeData: merged });
+  } catch (error) {
+    isDirty ||= wasDirty;
+    throw error;
+  }
+  if (isDirty) {
+    const updated = mergeTimeData(timeDataCache, imported);
+    lastPrunedCutoff = pruneDailyHistory(updated);
+    timeDataCache = updated;
+  } else {
+    timeDataCache = merged;
+    lastPrunedCutoff = cutoff;
+  }
+}
+
 function handleMessage(message, sender, sendResponse) {
   if (!message || typeof message.action !== "string") return undefined;
 
@@ -315,7 +373,7 @@ function handleMessage(message, sender, sendResponse) {
     case "getTimeData":
       initializationPromise.then(() => {
         updateTimeSpent();
-        sendResponse({ timeData: timeDataCache });
+        sendResponse(loadFailed ? { error: "Could not load saved data." } : { timeData: timeDataCache });
       });
       return true;
 
@@ -325,26 +383,13 @@ function handleMessage(message, sender, sendResponse) {
 
     case "saveTimeData":
     case "clearTimeDataCache":
-      initializationPromise.then(async () => {
-        if (message.action === "clearTimeDataCache") {
-          timeDataCache = {};
-          if (currentTab.startTime !== null) currentTab.startTime = Date.now();
-          isDirty = true;
-        } else {
-          updateTimeSpent();
-        }
-        await saveTimeDataToStorage();
-        sendResponse({ status: "success" });
-      });
-      return true;
-
-    case "updateTimeDataCache":
-      initializationPromise.then(() => {
-        timeDataCache = message.data || {};
-        lastPrunedCutoff = undefined;
-        isDirty = true;
-        sendResponse({ status: "success" });
-      });
+    case "importTimeData":
+      initializationPromise
+        .then(() => enqueueWrite(() => changeUsageData(message)))
+        .then(
+          () => sendResponse({ status: "success" }),
+          (error) => sendResponse({ status: "error", error: error.message }),
+        );
       return true;
 
     default:
@@ -376,7 +421,7 @@ async function initializeBackgroundScript() {
     // initialization, which meant the persistence alarm was never created and
     // nothing was written for the lifetime of that worker.
     console.error("Chronos: failed to load stored time data:", error);
-    timeDataCache = {};
+    loadFailed = true;
   }
 }
 

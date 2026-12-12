@@ -212,3 +212,28 @@ test("the popup poll requests one domain instead of the whole dataset", () => {
   assert.match(popupJs, /action: "getRanking"/);
   assert.doesNotMatch(popupJs, /action: "getTimeData"/);
 });
+
+test("the options page waits for the worker to import and clear usage data", () => {
+  const optionsJs = readProjectFile("options/options.js");
+  assert.doesNotMatch(optionsJs, /storage\.local\.(clear|remove)\(|storage\.local\.set\(\{ timeData/);
+  assert.match(optionsJs, /await changeUsageData\("clearTimeDataCache"/);
+  assert.match(optionsJs, /await changeUsageData\("importTimeData"/);
+});
+
+test("chrome.storage callbacks in options.js check chrome.runtime.lastError", () => {
+  const optionsJs = readProjectFile("options/options.js");
+
+  // A rejected storage call was previously indistinguishable from success, so
+  // failures reported "Settings saved" / "Data imported".
+  const checks = optionsJs.match(/chrome\.runtime\.lastError/g) || [];
+  assert.ok(checks.length >= 4, `expected lastError guards, found ${checks.length}`);
+});
+
+test("both pages export a live snapshot through the shared Blob download", () => {
+  for (const path of ["popup/popup.js", "options/options.js"]) {
+    assert.match(readProjectFile(path), /await downloadUsageData\(\)/);
+  }
+  const download = readProjectFile("utils/usage-data.js");
+  assert.match(download, /action: "getTimeData"/);
+  assert.match(download, /URL\.createObjectURL\(/);
+});
