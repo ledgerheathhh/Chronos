@@ -20,12 +20,17 @@ export function extractDomain(url) {
 
 /**
  * Format time (convert milliseconds to readable format)
+ *
+ * A real zero means "nothing was recorded", which is not the same statement as
+ * "a visit shorter than a second". Only positive durations are clamped up, so a
+ * site with no activity today reads "0s" instead of claiming a second of use.
  * @param {number} milliseconds
  * @param {boolean} [compact] true = "1h 30m" / "30m" / "45s"; false = always include seconds
  * @returns {string}
  */
 export function formatTime(milliseconds, compact = false) {
-  if (milliseconds < 1000) return "1s"; // Minimum display
+  if (!(milliseconds > 0)) return "0s"; // Absent or malformed input
+  if (milliseconds < 1000) return "1s"; // Minimum display for a real visit
 
   const seconds = Math.floor(milliseconds / 1000);
   const minutes = Math.floor(seconds / 60);

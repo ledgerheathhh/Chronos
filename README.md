@@ -20,6 +20,8 @@ Chronos is a Chrome extension that tracks and records the time you spend on diff
 4. Click "Load unpacked" and select the Chronos directory
 5. The Chronos icon should now appear in your browser toolbar
 
+Requires Chrome 111 or newer, as declared in `manifest.json`.
+
 ## Usage
 
 ### Viewing Current Site Statistics
@@ -47,6 +49,14 @@ Chronos is a Chrome extension that tracks and records the time you spend on diff
 Settings are persisted when you press **Save Settings**. The theme can also be cycled
 directly from the button in the popup footer, which saves immediately.
 
+### Importing and exporting usage data
+
+Both export buttons read the latest in-memory totals. Imports **add** time and
+visits to existing records, so importing the same file twice counts it twice.
+Invalid entries are skipped. An import with no usable records is rejected.
+Import and clear operations report success only after the worker saves the
+change. Clearing usage history keeps your settings.
+
 ## How It Works
 Chronos uses Chrome's extension API to monitor active tabs and track the time spent on each domain. The extension:
 
@@ -54,21 +64,25 @@ Chronos uses Chrome's extension API to monitor active tabs and track the time sp
 - Tracks when you navigate to different URLs within the same tab
 - Monitors browser focus and system idle state to pause tracking when you are not actively using Chrome
 - Aggregates time per domain per day, keyed by your **local** calendar date
-- Persists data through a Manifest V3 alarm that fires once a minute, so nothing is lost when the background service worker is suspended
-- Refreshes the popup every 5 seconds while it is open
+- Splits visits at local midnight and pauses when Chrome loses focus or the system locks
+- Saves changed usage data on a one-minute alarm and when focus is lost. A worker shutdown can interrupt an unfinished write
+- Refreshes the current site every five seconds. The worker ranks websites and sends five rows until you expand the list
 
 ## Data Retention
 Daily history older than **90 days** is pruned automatically the next time data is written to storage. All-time totals per domain are kept indefinitely. Export your data before upgrading if you need to keep older per-day history.
 
 ## Storage Limits
-Chrome caps `storage.local` at roughly 5 MB unless the `unlimitedStorage` permission is requested, which Chronos deliberately avoids. The footprint stays small because daily history is pruned to 90 days and writes only happen when data actually changed. If a write is still rejected because storage is full, the retention window is halved automatically (down to a 7 day floor) and the write is retried — the extension gives up history depth rather than silently stopping.
+Chronos uses `chrome.storage.local` without the `unlimitedStorage` permission.
+If a periodic save hits the quota, the worker halves its retention window
+(down to seven days) and retries. An import that exceeds the quota fails
+without replacing the existing records.
 
 ## Technical Implementation
 - **Background Service Worker**: Runs in the background to track tab activity and record time data
 - **Chrome Storage API**: Stores browsing data locally in your browser
 - **Idle Detection API**: Uses `chrome.idle` to pause tracking on idle or screen lock
 - **Alarms API**: Uses `chrome.alarms` for persistence that survives service worker suspension
-- **Shared Modules**: `utils/utils.js` (domain, time formatting, theme, local dates), `utils/usage-stats.js` (period aggregation behind the ranking), and `utils/ui-components.js` (modal, toast, loading, empty and error states)
+- **Shared Modules**: `utils/utils.js` (domain, time formatting, theme, local dates), `utils/usage-stats.js` (period aggregation behind the ranking), `utils/data-portability.js` (import validation and merge), `utils/usage-data.js` (worker requests and JSON downloads), and `utils/ui-components.js` (modal, toast, loading, empty and error states)
 - **Design Tokens**: `styles/shared.css` is the single source of truth for colors, spacing, and theming
 - **Favicon Caching**: each site icon is resolved at most once per popup session, so the icon service is not queried again on every refresh
 - **Tab Events API**: Monitors tab switching, updating, and activation
@@ -78,12 +92,8 @@ Chrome caps `storage.local` at roughly 5 MB unless the `unlimitedStorage` permis
 ## Privacy
 Usage data and settings are stored only in your browser's local extension storage. Chronos has no backend and never uploads your usage statistics.
 
-Two caveats are worth knowing, because they do involve third-party requests:
-
-- **Site icons** are fetched from DuckDuckGo's icon service (`icons.duckduckgo.com/ip3/<domain>.ico`) whenever the popup renders a site row. That request reveals which domains you have tracked to DuckDuckGo. Each domain is only requested once per popup session (the result is cached), so opening the popup repeatedly does not keep re-reporting the same sites. Remove the `getFaviconUrl` call in `popup/popup.js` to fall back to the bundled extension icon instead.
-- **Font Awesome and Google Fonts (Sora)** are loaded from CDNs, which exposes your IP address and request timing to those providers.
-
-Neither request carries your time statistics.
+- **Site icons** use Chrome's `_favicon` endpoint and the `favicon` permission. Chronos no longer sends tracked domains to a third-party icon service.
+- **Font Awesome and Google Fonts (Sora)** still load from CDNs, which receive your IP address and request timing. Chronos defers these stylesheets and does not include browsing statistics in those requests.
 
 ## Development
 There is no build step and no npm dependencies. Load the folder directly through
@@ -102,10 +112,17 @@ npm test
 node --test tests/*.test.mjs
 ```
 
+- `tests/background.test.mjs` — worker events, local midnight, persistence and import failures using simulated Chrome APIs
 - `tests/utils.test.mjs` — runtime unit tests for the shared helpers (local date keys, week/month boundaries, time formatting, domain extraction)
 - `tests/usage-stats.test.mjs` — runtime unit tests for the period aggregation behind the site ranking
-- `tests/ui-optimization.test.mjs` — static assertions over the source (design tokens, stylesheet order, loading states, accessibility wiring, plus regression guards for the local-date, time-format and error-state fixes)
+- `tests/data-portability.test.mjs` — runtime unit tests for import sanitizing and merging (prototype-key rejection, numeric coercion)
+- `tests/ui-optimization.test.mjs` — static assertions over the source (design tokens, stylesheet order, loading states, accessibility wiring, plus regression guards for the local-date, time-format, error-state, alarm and dark-theme contrast fixes)
 - `tests/ui-harness.html` — open in a browser to exercise modal, toast, and loading states by hand
+
+### Repository layout
+`openspec/`, `workflow/`, `.agent/` and `.opencode/` are development-process
+artefacts, not extension sources. Chrome ignores them when loading unpacked, but
+they should be excluded from any store upload to keep the package small.
 
 ## License
 This project is open source and available for personal and educational use.

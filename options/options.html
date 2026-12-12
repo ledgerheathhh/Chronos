@@ -5,15 +5,26 @@
     <title>Chronos - Settings</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!--
+      Both third-party stylesheets load with media="print" and options.js
+      promotes them to "all" once the module evaluates. Font Awesome used to
+      load render-blocking here (unlike the popup, which deferred it), so the
+      settings page waited on cdnjs before painting. Their document order is
+      unchanged, so the cascade is unaffected.
+    -->
     <link
-      href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&display=swap"
+      id="font-stylesheet"
       rel="stylesheet"
+      media="print"
+      href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&display=swap"
     />
     <link rel="stylesheet" href="../styles/shared.css" />
     <link rel="stylesheet" href="options.css" />
     <link
+      id="fa-stylesheet"
       rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css"
+      media="print"
+      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
     />
   </head>
   <body>

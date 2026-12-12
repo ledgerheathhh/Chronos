@@ -3,7 +3,8 @@
   "name": "Chronos - Website Usage Time Tracker",
   "version": "2.1",
   "description": "Track and record the time you spend on various websites",
-  "permissions": ["storage", "tabs", "activeTab", "idle", "alarms"],
+  "minimum_chrome_version": "111",
+  "permissions": ["storage", "tabs", "idle", "alarms", "favicon"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

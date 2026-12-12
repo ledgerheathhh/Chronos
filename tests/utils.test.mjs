@@ -77,9 +77,23 @@ test("formatTime defaults to the detailed mode", () => {
   assert.equal(formatTime(90_000), "1m 30s");
 });
 
-test("formatTime clamps sub-second durations to 1s", () => {
-  assert.equal(formatTime(0), "1s");
+test("formatTime renders a real zero as 0s but clamps sub-second durations", () => {
+  // A true zero means nothing was recorded. Clamping it to "1s" made the popup
+  // claim a second of use on a site with no activity in the selected period.
+  assert.equal(formatTime(0), "0s");
+  assert.equal(formatTime(0, true), "0s");
+
+  // A positive duration under a second still rounds up, so a tracked visit
+  // never displays as zero.
+  assert.equal(formatTime(1), "1s");
   assert.equal(formatTime(999), "1s");
+});
+
+test("formatTime treats malformed input as zero rather than NaN", () => {
+  assert.equal(formatTime(undefined), "0s");
+  assert.equal(formatTime(null), "0s");
+  assert.equal(formatTime(NaN), "0s");
+  assert.equal(formatTime(-1), "0s");
 });
 
 test("extractDomain returns the hostname, or null when unparseable", () => {

@@ -201,6 +201,89 @@ test("background persists defensively and degrades on quota errors", () => {
   assert.match(backgroundJs, /let retentionDays/);
 });
 
+/* ---------------------------------------------------------------------------
+ * Guards added by the architecture review. Each one pins a defect that was
+ * found by reading the source rather than by a failing behaviour test.
+ * ------------------------------------------------------------------------- */
+
+/** Extract the declaration block of a single CSS rule. */
+function cssRuleBody(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = css.match(
+    new RegExp(`(?:^|[},])\\s*${escaped}\\s*\\{([^}]*)\\}`),
+  );
+  return match ? match[1] : "";
+}
+
+test("primary button fills use theme tokens so dark mode stays legible", () => {
+  const sharedCss = readProjectFile("styles/shared.css");
+
+  for (const selector of [".btn-primary", ".btn:hover"]) {
+    const body = cssRuleBody(sharedCss, selector);
+    assert.notEqual(body, "", `${selector} rule not found in shared.css`);
+
+    // --primary-color resolves to #f9fafb in the dark theme, so pairing it with
+    // `color: white` painted white on near-white (a 1.05:1 contrast ratio).
+    assert.doesNotMatch(
+      body,
+      /color:\s*white/i,
+      `${selector} must not hardcode white on a themed fill`,
+    );
+    assert.match(
+      body,
+      /--primary-btn-/,
+      `${selector} must go through the --primary-btn-* tokens`,
+    );
+  }
+});
+
+test("shared.css references no design token that it does not define", () => {
+  const sharedCss = readProjectFile("styles/shared.css");
+  const defined = definedCssVariables(sharedCss);
+
+  // --surface-bg was referenced with a hardcoded light-mode fallback but never
+  // defined, so the skeleton shimmer stayed bright in the dark theme.
+  const missing = Array.from(referencedCssVariables(sharedCss))
+    .filter((name) => !defined.has(name))
+    .sort();
+
+  assert.deepEqual(missing, []);
+});
+
+test("the persistence alarm is created only when it is absent", () => {
+  const backgroundJs = readProjectFile("background.js");
+
+  // chrome.alarms.create() replaces an alarm that already exists, resetting its
+  // schedule. This worker is restarted by every tab switch and focus change, so
+  // re-creating the alarm on each start kept pushing the next fire past the
+  // point where the worker was torn down again.
+  assert.match(backgroundJs, /chrome\.alarms\.get\(PERSISTENCE_ALARM_NAME\)/);
+  assert.doesNotMatch(backgroundJs, /function initializePersistenceAlarm/);
+  // The alarm must be set up synchronously at module scope, not after an await.
+  assert.match(backgroundJs, /^ensurePersistenceAlarm\(\);$/m);
+});
+
+test("message handlers wait for the stored snapshot before answering", () => {
+  const backgroundJs = readProjectFile("background.js");
+
+  // A message that wakes a suspended worker is delivered before the top level
+  // await settles. Answering from the still-empty cache rendered a popup with
+  // zeroed stats and an empty ranking on the first open after suspension.
+  assert.match(backgroundJs, /let initializationPromise/);
+  assert.match(backgroundJs, /initializationPromise\.then\(/);
+  assert.match(backgroundJs, /initializationPromise = initializeBackgroundScript\(\)/);
+});
+
+test("background initialization cannot abort before the alarm exists", () => {
+  const backgroundJs = readProjectFile("background.js");
+
+  // The storage read used to be unguarded and ran before the alarm was created,
+  // so a rejection meant the alarm was never set up and nothing was ever
+  // persisted for the lifetime of that worker.
+  assert.match(backgroundJs, /async function initializeBackgroundScript\(\)/);
+  assert.match(backgroundJs, /failed to load stored time data/);
+});
+
 test("the popup poll requests one domain instead of the whole dataset", () => {
   const backgroundJs = readProjectFile("background.js");
   const popupJs = readProjectFile("popup/popup.js");
@@ -229,6 +312,37 @@ test("chrome.storage callbacks in options.js check chrome.runtime.lastError", ()
   assert.ok(checks.length >= 4, `expected lastError guards, found ${checks.length}`);
 });
 
+test("manifest pins a minimum Chrome version and drops the redundant permission", () => {
+  const manifest = JSON.parse(readProjectFile("manifest.json"));
+
+  assert.ok(
+    Number(manifest.minimum_chrome_version) >= 111,
+    "manifest must declare minimum_chrome_version",
+  );
+  // activeTab grants host access on a user gesture. Nothing here injects
+  // scripts, and `tabs` already provides tab.url.
+  assert.ok(!manifest.permissions.includes("activeTab"));
+});
+
+test("both extension pages load the same Font Awesome version", () => {
+  const versions = ["popup/popup.html", "options/options.html"].map((path) => {
+    const match = readProjectFile(path).match(/font-awesome\/([\d.]+)\//);
+    return match ? match[1] : null;
+  });
+
+  assert.ok(versions[0], "popup.html must load Font Awesome");
+  assert.equal(versions[0], versions[1], "the two pages pin different versions");
+});
+
+test("loading states build DOM instead of interpolating markup", () => {
+  const uiComponents = readProjectFile("utils/ui-components.js");
+
+  // showSpinner interpolated a caller supplied message straight into innerHTML,
+  // and showSkeleton hardcoded the light-mode skeleton grey.
+  assert.doesNotMatch(uiComponents, /element\.innerHTML\s*=/);
+  assert.match(uiComponents, /label\.textContent = message/);
+});
+
 test("both pages export a live snapshot through the shared Blob download", () => {
   for (const path of ["popup/popup.js", "options/options.js"]) {
     assert.match(readProjectFile(path), /await downloadUsageData\(\)/);
@@ -236,4 +350,102 @@ test("both pages export a live snapshot through the shared Blob download", () =>
   const download = readProjectFile("utils/usage-data.js");
   assert.match(download, /action: "getTimeData"/);
   assert.match(download, /URL\.createObjectURL\(/);
+});
+
+/* ---------------------------------------------------------------------------
+ * Popup latency guards.
+ *
+ * The popup document is built from scratch on every click, so everything on its
+ * critical path is paid in full each time: two third-party CDNs, an extra round
+ * trip inside the worker, and a network fetch per icon. These pin the fixes.
+ * ------------------------------------------------------------------------- */
+
+test("no extension page loads a render-blocking third-party stylesheet", () => {
+  // A normal remote stylesheet link to fonts.googleapis.com left the popup
+  // window blank until the CDN answered, which reads as "the popup takes
+  // forever to open". Remote stylesheets now ship with media="print" and are
+  // promoted from the page module — the CSP-safe form of the async-CSS pattern,
+  // since MV3 blocks the inline onload="" attribute it usually relies on.
+  for (const path of ["popup/popup.html", "options/options.html"]) {
+    const remoteStylesheets = Array.from(
+      readProjectFile(path).matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/g),
+      ([tag]) => tag,
+    ).filter((tag) => /href=["']https?:/.test(tag));
+
+    assert.ok(
+      remoteStylesheets.length > 0,
+      `${path} is expected to load a remote stylesheet`,
+    );
+
+    remoteStylesheets.forEach((tag) => {
+      assert.match(
+        tag,
+        /media=["']print["']/,
+        `${path} loads a render-blocking remote stylesheet: ${tag.replace(/\s+/g, " ")}`,
+      );
+    });
+  }
+});
+
+test("both pages promote the deferred stylesheets", () => {
+  // media="print" alone would leave every glyph and the Sora font permanently
+  // unstyled, so each page script has to promote both links.
+  for (const path of ["popup/popup.js", "options/options.js"]) {
+    const source = readProjectFile(path);
+
+    assert.match(source, /promoteDeferredStylesheets\(\)/, `${path} must promote them`);
+    assert.match(
+      source,
+      /import\s+\{[^}]*promoteDeferredStylesheets[^}]*\}\s+from\s+"\.\.\/utils\/ui-components\.js"/s,
+      `${path} must import the shared helper`,
+    );
+  }
+
+  const uiComponents = readProjectFile("utils/ui-components.js");
+  assert.match(uiComponents, /font-stylesheet/);
+  assert.match(uiComponents, /fa-stylesheet/);
+});
+
+test("the popup does not defer its first data request", () => {
+  const popupJs = readProjectFile("popup/popup.js");
+
+  // A requestAnimationFrame -> requestIdleCallback({ timeout: 100 }) hop sat
+  // between the settings read and the first getSiteData / getTimeData, holding
+  // the popup on placeholder zeros and skeleton rows for a frame plus up to the
+  // idle timeout. Matched as a call so that prose in a comment cannot satisfy or
+  // defeat the guard.
+  assert.doesNotMatch(popupJs, /requestIdleCallback\s*\(/);
+  assert.match(
+    popupJs,
+    /showCurrentSiteInfo\(\);\s*\n\s*showSitesRanking\("today"\);/,
+  );
+});
+
+test("message responses do not wait on the active tab lookup", () => {
+  const backgroundJs = readProjectFile("background.js");
+
+  // Every message handler awaits initializationPromise. While that promise also
+  // covered the tab lookup, each getSiteData / getTimeData response paid an
+  // extra round trip before the popup could render its first number. Matched as
+  // an awaited call so the comments describing the split do not trip it.
+  const start = backgroundJs.indexOf("async function initializeBackgroundScript");
+  const end = backgroundJs.indexOf("async function restoreActiveTab");
+
+  assert.ok(start !== -1 && end > start, "initialization block not found");
+  assert.doesNotMatch(backgroundJs.slice(start, end), /await\s+chrome\.tabs\.query/);
+  assert.match(backgroundJs, /^restoreActiveTab\(\);$/m);
+});
+
+test("site icons resolve from Chrome's own favicon cache", () => {
+  const popupJs = readProjectFile("popup/popup.js");
+  const manifest = JSON.parse(readProjectFile("manifest.json"));
+
+  // icons.duckduckgo.com/ip3/<domain>.ico disclosed every tracked domain to a
+  // third party. Keep all icon lookups on the extension endpoint.
+  assert.doesNotMatch(popupJs, /icons\.duckduckgo\.com\/ip3\//);
+  assert.match(popupJs, /chrome\.runtime\.getURL\("\/_favicon\/"\)/);
+  assert.ok(
+    manifest.permissions.includes("favicon"),
+    "manifest must declare the favicon permission",
+  );
 });

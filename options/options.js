@@ -1,6 +1,11 @@
 import { applyTheme } from "../utils/utils.js";
-import { Modal, Toast } from "../utils/ui-components.js";
+import { Modal, Toast, promoteDeferredStylesheets } from "../utils/ui-components.js";
 import { changeUsageData, downloadUsageData } from "../utils/usage-data.js";
+
+// Promote the deferred third-party stylesheets before anything else runs. Both
+// CDNs are contacted only for glyphs and the Sora font, and neither may block
+// the settings page from painting.
+promoteDeferredStylesheets();
 
 function setButtonLoading(button, isLoading) {
   button.classList.toggle("loading", isLoading);

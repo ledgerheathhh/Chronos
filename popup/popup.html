@@ -6,15 +6,25 @@
     <title>Chronos</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!--
+      Both third-party stylesheets load with media="print" so neither can block
+      the first paint, and popup.js promotes them to "all" once the module
+      evaluates. Loading either one normally meant the popup window sat blank
+      until that CDN answered, which is the delay this page used to show. The
+      usual onload="this.media='all'" shortcut is unavailable: MV3's CSP
+      (script-src 'self') blocks inline handler attributes.
+    -->
     <link
-      href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&display=swap"
+      id="font-stylesheet"
       rel="stylesheet"
+      media="print"
+      href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&display=swap"
     />
     <link
-      rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
-      media="print"
       id="fa-stylesheet"
+      rel="stylesheet"
+      media="print"
+      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
     />
     <link rel="stylesheet" href="../styles/shared.css" />
     <link rel="stylesheet" href="popup.css" />
@@ -51,7 +61,10 @@
           <!-- Content -->
           <div id="current-content">
             <div class="domain-display">
-              <img id="current-favicon" src="" alt="" class="domain-favicon" />
+              <!-- No src="" here: an empty src resolves to the popup document
+                   itself, so the browser issued a wasted request for it on
+                   every open. popup.js always assigns a real source. -->
+              <img id="current-favicon" alt="" class="domain-favicon" />
               <div class="domain-name" id="current-domain">Unknown Domain</div>
             </div>
 
@@ -109,7 +122,6 @@
       </footer>
     </div>
     <div class="toast-container" aria-live="polite" aria-atomic="false"></div>
-    <link rel="preload" href="popup.js" as="script" crossorigin="anonymous">
-    <script type="module" src="popup.js" defer></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

@@ -3,31 +3,81 @@
  * Provides reusable UI components for loading states, error handling, and accessibility
  */
 
+/**
+ * Promote the third-party stylesheets that ship with media="print".
+ *
+ * Both extension pages defer Google Fonts and Font Awesome this way so that
+ * neither CDN can block the first paint. A plain render-blocking remote
+ * stylesheet left the popup window blank until fonts.googleapis.com answered,
+ * which read as "the popup takes forever to open". The usual
+ * `onload="this.media='all'"` shortcut is unavailable: MV3's default CSP
+ * (`script-src 'self'`) blocks inline event handler attributes outright.
+ *
+ * Call this as early as possible. Page modules are deferred, so their body runs
+ * after the document has been parsed and getElementById is safe. If a page
+ * script never runs the stylesheets stay inert, which is the deliberate
+ * trade-off: unstyled glyphs beat a blank window.
+ *
+ * @param {string[]} [ids] ids of the <link> elements to promote
+ */
+export function promoteDeferredStylesheets(ids = ['font-stylesheet', 'fa-stylesheet']) {
+  ids.forEach((id) => {
+    const stylesheet = document.getElementById(id);
+    if (stylesheet) stylesheet.media = 'all';
+  });
+}
+
 export const LoadingState = {
+  /**
+   * @param {HTMLElement} element container to render into
+   * @param {string} [message] written with textContent, never as markup
+   */
   showSpinner(element, message = 'Loading...') {
-    element.innerHTML = `
-      <div style="text-align: center; padding: 40px 20px; color: var(--text-light);">
-        <i class="fas fa-spinner fa-spin" style="font-size: 24px; margin-bottom: 12px;"></i>
-        <div style="font-size: 14px;">${message}</div>
-      </div>
-    `;
+    element.textContent = '';
+
+    const block = document.createElement('div');
+    block.style.textAlign = 'center';
+    block.style.padding = '40px 20px';
+    block.style.color = 'var(--text-light)';
+
+    const icon = document.createElement('i');
+    icon.className = 'fas fa-spinner fa-spin';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.style.fontSize = '24px';
+    icon.style.marginBottom = '12px';
+    block.appendChild(icon);
+
+    const label = document.createElement('div');
+    label.style.fontSize = '14px';
+    // textContent rather than an interpolated template: the message is often a
+    // domain name, and browsing data must never be parsed as markup.
+    label.textContent = message;
+    block.appendChild(label);
+
+    element.appendChild(block);
   },
 
   showSkeleton(element, lines = 3) {
-    const skeletonHTML = Array(lines).fill(0).map((_, i) => `
-      <div style="
-        height: 20px;
-        width: ${i === lines - 1 ? '60%' : '100%'};
-        margin-bottom: 8px;
-        background: linear-gradient(90deg, var(--border-color) 25%, #f1f5f9 50%, var(--border-color) 75%);
-        background-size: 200% 100%;
-        animation: skeleton-loading 1.5s infinite;
-        border-radius: var(--radius-sm);
-      "></div>
-    `).join('');
-    
-    element.innerHTML = `<div style="padding: 16px;">${skeletonHTML}</div>`;
-  }
+    element.textContent = '';
+
+    const block = document.createElement('div');
+    block.style.padding = '16px';
+
+    // .skeleton already owns the shimmer animation and takes its colours from
+    // the theme tokens. The inline gradient this replaced hardcoded #f1f5f9,
+    // which is the light-mode grey and reads as a bright band in dark mode.
+    const lineCount = Math.max(0, lines);
+    for (let index = 0; index < lineCount; index += 1) {
+      const line = document.createElement('div');
+      line.className = 'skeleton';
+      line.style.height = '20px';
+      line.style.width = index === lineCount - 1 ? '60%' : '100%';
+      line.style.marginBottom = '8px';
+      block.appendChild(line);
+    }
+
+    element.appendChild(block);
+  },
 };
 
 /**

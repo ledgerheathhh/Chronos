@@ -167,7 +167,9 @@ body {
 
 /* Loading States */
 .skeleton {
-  background: linear-gradient(90deg, var(--border-color) 25%, var(--surface-bg, #f1f5f9) 50%, var(--border-color) 75%);
+  /* --surface-bg was never defined anywhere, so this always fell back to the
+     light-mode grey and the shimmer band disappeared in the dark theme. */
+  background: linear-gradient(90deg, var(--border-color) 25%, var(--bg-hover) 50%, var(--border-color) 75%);
   background-size: 200% 100%;
   animation: skeleton-loading 1.5s infinite;
   border-radius: var(--radius-sm);
@@ -225,17 +227,20 @@ body {
 }
 
 .btn:hover {
-  background-color: var(--primary-color);
-  color: white;
-  border-color: var(--primary-color);
+  /* Routed through the --primary-btn-* pair rather than --primary-color +
+     `white`. In the dark theme --primary-color is #f9fafb, so the old
+     combination painted white text on a near-white fill (1.05:1). */
+  background-color: var(--primary-btn-hover-bg);
+  color: var(--primary-btn-hover-text);
+  border-color: var(--primary-btn-hover-border);
   transform: translateY(-2px);
   box-shadow: var(--shadow-sm);
 }
 
 .btn-primary {
-  background-color: var(--primary-color);
-  color: white;
-  border-color: var(--primary-color);
+  background-color: var(--primary-btn-bg-start);
+  color: var(--primary-btn-text);
+  border-color: var(--primary-btn-border);
 }
 
 .btn-danger {

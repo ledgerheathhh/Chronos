@@ -3,7 +3,19 @@ import { extractDomain, formatTime, applyTheme } from "../utils/utils.js";
 import { downloadUsageData } from "../utils/usage-data.js";
 import { getTimeForPeriod } from "../utils/usage-stats.js";
 
-import { EmptyState, ErrorState, Toast, debounce } from "../utils/ui-components.js";
+import {
+  EmptyState,
+  ErrorState,
+  Toast,
+  debounce,
+  promoteDeferredStylesheets,
+} from "../utils/ui-components.js";
+
+// Promote the deferred third-party stylesheets first: the glyphs and the Sora
+// font are the only reason those two CDNs are contacted, and waiting until
+// DOMContentLoaded to apply them made both pop in visibly after the popup had
+// already rendered.
+promoteDeferredStylesheets();
 
 const fallbackIconPath = "../icons/icon48.png";
 
@@ -19,50 +31,40 @@ function setButtonLoading(button, isLoading) {
   button.setAttribute("aria-busy", String(isLoading));
 }
 
-function getFaviconUrl(domain) {
-  return `https://icons.duckduckgo.com/ip3/${domain}.ico`;
+function getFaviconUrl(pageUrl) {
+  const faviconUrl = new URL(chrome.runtime.getURL("/_favicon/"));
+  faviconUrl.searchParams.set("pageUrl", pageUrl);
+  faviconUrl.searchParams.set("size", "32");
+  return faviconUrl.toString();
 }
 
-// domain -> resolved src, so each domain is probed at most once per popup
-// session. Without this, every 5 second refresh of the current-site card and
-// every ranking re-render fired a fresh request at the favicon service.
+// Share in-flight lookups between the current-site card and ranking rows.
 const faviconCache = new Map();
 
-function loadFavicon(imgElement, domain) {
-  if (!domain) {
-    imgElement.src = fallbackIconPath;
-    return;
+function loadFavicon(imgElement, domain, pageUrl) {
+  let icon = faviconCache.get(domain);
+  if (!icon) {
+    const url = getFaviconUrl(pageUrl || `https://${domain}/`);
+    icon = new Promise((resolve) => {
+      const probe = new Image();
+      const timeout = setTimeout(() => resolve(fallbackIconPath), 2000);
+      probe.onload = () => {
+        clearTimeout(timeout);
+        resolve(probe.naturalWidth > 1 && probe.naturalHeight > 1 ? url : fallbackIconPath);
+      };
+      probe.onerror = () => {
+        clearTimeout(timeout);
+        resolve(fallbackIconPath);
+      };
+      probe.src = url;
+    });
+    faviconCache.set(domain, icon);
   }
 
-  const cached = faviconCache.get(domain);
-  if (cached) {
-    imgElement.src = cached;
-    return;
-  }
-
-  const faviconUrl = getFaviconUrl(domain);
-  const probe = new Image();
-  let settled = false;
-  let timeoutId;
-
-  const settle = (src) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timeoutId);
-    faviconCache.set(domain, src);
-    imgElement.src = src;
-  };
-
-  probe.onload = () => {
-    const usable = probe.naturalWidth > 1 && probe.naturalHeight > 1;
-    settle(usable ? faviconUrl : fallbackIconPath);
-  };
-
-  probe.onerror = () => settle(fallbackIconPath);
-
-  timeoutId = setTimeout(() => settle(fallbackIconPath), 2000);
-
-  probe.src = faviconUrl;
+  imgElement.dataset.domain = domain;
+  icon.then((src) => {
+    if (imgElement.dataset.domain === domain && imgElement.src !== src) imgElement.src = src;
+  });
 }
 
 function formatBySetting(milliseconds) {
@@ -101,17 +103,15 @@ async function showCurrentSiteInfo() {
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
 
-    if (tabs.length === 0) {
-      revealContent();
-      return;
-    }
-
-    const domain = extractDomain(tabs[0].url);
+    const tabUrl = tabs[0]?.url;
+    const domain = extractDomain(tabUrl);
 
     if (!domain) {
       revealContent();
       document.getElementById("current-domain").textContent = "New Tab or Local Page";
-      document.getElementById("current-favicon").src = fallbackIconPath;
+      const icon = document.getElementById("current-favicon");
+      delete icon.dataset.domain;
+      icon.src = fallbackIconPath;
       showStatsUnavailable();
       return;
     }
@@ -130,7 +130,7 @@ async function showCurrentSiteInfo() {
     requestAnimationFrame(() => {
       revealContent();
       document.getElementById("current-domain").textContent = domain;
-      loadFavicon(document.getElementById("current-favicon"), domain);
+      loadFavicon(document.getElementById("current-favicon"), domain, tabUrl);
 
       if (!siteData) {
         updateStat("today-time", 0);
@@ -329,11 +329,6 @@ async function exportPopupData() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  const faLink = document.getElementById('fa-stylesheet');
-  if (faLink) {
-    faLink.media = 'all';
-  }
-
   chrome.storage.onChanged.addListener(handleStorageChange);
   window.addEventListener("unload", () => {
     chrome.storage.onChanged.removeListener(handleStorageChange);
@@ -347,20 +342,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("export-btn").addEventListener("click", exportPopupData);
 
-  // Load settings before the first paint so the time format setting applies to
-  // the initial render instead of being applied after it.
+  // Load settings before the first render so the time format setting applies to
+  // the initial render instead of being applied after it. This read is small
+  // and cheap; what it must not do is gate the data fetches behind further
+  // deferral.
   chrome.storage.local.get(["settings"], (result) => {
     const settings = result.settings || {};
     timeFormatSetting = resolveTimeFormat(settings);
     applyThemeState(settings.theme || "system");
     bindThemeToggle();
 
-    requestAnimationFrame(() => {
-      requestIdleCallback(() => {
-        showCurrentSiteInfo();
-        showSitesRanking("today");
-      }, { timeout: 100 });
-    });
+    // Dispatched immediately. These used to sit behind a rAF ->
+    // requestIdleCallback hop, which held the first message back by a frame plus
+    // up to the idle timeout while the popup showed placeholder zeros and
+    // skeleton rows. The round trips themselves are the slow part, and they are
+    // already off the critical path of the first paint.
+    showCurrentSiteInfo();
+    showSitesRanking("today");
   });
 
   setInterval(showCurrentSiteInfo, 5000);
