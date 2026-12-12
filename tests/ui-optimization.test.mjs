@@ -108,10 +108,10 @@ test("period aggregation uses local date boundaries", () => {
   const popupJs = readProjectFile("popup/popup.js");
   const usageStatsJs = readProjectFile("utils/usage-stats.js");
 
-  // The popup delegates the period maths to the shared module...
+  // The worker delegates the period maths to the shared module.
   assert.match(
-    popupJs,
-    /import\s+\{[\s\S]*?rankSitesByPeriod[\s\S]*?\}\s+from\s+"\.\.\/utils\/usage-stats\.js"/,
+    readProjectFile("background.js"),
+    /import\s+\{[\s\S]*?rankSitesByPeriod[\s\S]*?\}\s+from\s+"\.\/utils\/usage-stats\.js"/,
   );
   // ...and no source file derives a date key from UTC.
   assert.doesNotMatch(popupJs, /toISOString/);
@@ -199,4 +199,16 @@ test("background persists defensively and degrades on quota errors", () => {
   // isDirty must survive a failed write so the next alarm retries.
   assert.doesNotMatch(backgroundJs, /const RETENTION_DAYS/);
   assert.match(backgroundJs, /let retentionDays/);
+});
+
+test("the popup poll requests one domain instead of the whole dataset", () => {
+  const backgroundJs = readProjectFile("background.js");
+  const popupJs = readProjectFile("popup/popup.js");
+
+  assert.match(backgroundJs, /case "getSiteData":/);
+  assert.match(popupJs, /action: "getSiteData"/);
+
+  assert.match(backgroundJs, /case "getRanking":/);
+  assert.match(popupJs, /action: "getRanking"/);
+  assert.doesNotMatch(popupJs, /action: "getTimeData"/);
 });

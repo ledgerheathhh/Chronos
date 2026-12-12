@@ -1,7 +1,8 @@
 # data-persistence Specification
 
 ## Purpose
-TBD - created by archiving change optimize-core-architecture. Update Purpose after archive.
+Save website usage history to local storage while avoiding writes when the data has not changed.
+
 ## Requirements
 ### Requirement: Efficient Data Persistence
 

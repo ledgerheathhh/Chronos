@@ -1,7 +1,8 @@
 # ui-layer Specification
 
 ## Purpose
-TBD - created by archiving change optimize-core-architecture. Update Purpose after archive.
+Keep the popup and options page consistent by sharing theme and display logic.
+
 ## Requirements
 ### Requirement: Modular Shared Utilities
 

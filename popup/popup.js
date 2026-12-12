@@ -1,15 +1,10 @@
 import { extractDomain, formatTime, getTodayString, applyTheme } from "../utils/utils.js";
 
-import {
-  getTimeForPeriod,
-  paginateRankedRows,
-  rankSitesByPeriod,
-} from "../utils/usage-stats.js";
+import { getTimeForPeriod } from "../utils/usage-stats.js";
 
 import { EmptyState, ErrorState, Toast, debounce } from "../utils/ui-components.js";
 
 const fallbackIconPath = "../icons/icon48.png";
-const MAX_VISIBLE_ITEMS = 5;
 
 // Mirrors settings.timeFormat; "compact" => "1h 30m", "detailed" => "1h 30m 45s"
 let timeFormatSetting = "compact";
@@ -120,9 +115,14 @@ async function showCurrentSiteInfo() {
       return;
     }
 
-    const response = await chrome.runtime.sendMessage({ action: "getTimeData" });
-    const timeData = (response && response.timeData) || {};
-    const siteData = timeData[domain];
+    // Ask only for this domain. The poll below runs every 5 seconds, and
+    // requesting the whole dataset would clone every domain's 90 day history
+    // over the message channel to read a single key.
+    const response = await chrome.runtime.sendMessage({
+      action: "getSiteData",
+      domain,
+    });
+    const siteData = (response && response.siteData) || null;
 
     hasReportedSiteError = false;
 
@@ -163,10 +163,14 @@ async function showSitesRanking(filter = "today") {
   const sitesListElement = document.getElementById("sites-list");
   const expandBtnElement = document.getElementById("expand-btn");
 
-  let rows;
+  const isExpanded = expandBtnElement.getAttribute("data-expanded") === "true";
+  let visible, hasMore;
   try {
-    const response = await chrome.runtime.sendMessage({ action: "getTimeData" });
-    rows = rankSitesByPeriod(response && response.timeData, filter);
+    ({ visible, hasMore } = await chrome.runtime.sendMessage({
+      action: "getRanking",
+      period: filter,
+      expanded: isExpanded,
+    }));
   } catch (error) {
     console.error("Error loading site ranking:", error);
     expandBtnElement.style.display = "none";
@@ -176,7 +180,7 @@ async function showSitesRanking(filter = "today") {
     return;
   }
 
-  if (rows.length === 0) {
+  if (visible.length === 0) {
     expandBtnElement.style.display = "none";
     EmptyState.show(
       sitesListElement,
@@ -186,12 +190,7 @@ async function showSitesRanking(filter = "today") {
     return;
   }
 
-  const isExpanded = expandBtnElement.getAttribute("data-expanded") === "true";
-  const { visible, hasMore } = paginateRankedRows(rows, {
-    expanded: isExpanded,
-    maxVisible: MAX_VISIBLE_ITEMS,
-  });
-  const maxTime = rows[0].time;
+  const maxTime = visible[0].time;
 
   requestAnimationFrame(() => {
     const fragment = document.createDocumentFragment();

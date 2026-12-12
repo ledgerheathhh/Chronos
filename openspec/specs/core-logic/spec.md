@@ -1,7 +1,8 @@
 # core-logic Specification
 
 ## Purpose
-TBD - created by archiving change optimize-core-architecture. Update Purpose after archive.
+Measure active browsing time per website and exclude time spent idle or locked.
+
 ## Requirements
 ### Requirement: Accurate Time Tracking with Idle Detection
 

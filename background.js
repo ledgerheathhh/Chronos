@@ -1,4 +1,5 @@
-import { extractDomain, getTodayString, getLocalDateString } from "./utils/utils.js";
+import { extractDomain, getLocalDateString } from "./utils/utils.js";
+import { paginateRankedRows, rankSitesByPeriod } from "./utils/usage-stats.js";
 
 // Store information about the current active tab
 let currentTab = {
@@ -8,9 +9,23 @@ let currentTab = {
   startTime: null,
 };
 
+let isIdle;
+let hasFocus;
+let tabRevision = 0;
+
 // In-memory cache for time data
 let timeDataCache = {};
 let isDirty = false; // Flag to track if cache needs saving
+
+// Resolves once the stored snapshot has been loaded into timeDataCache. Message
+// handlers await it, because a message that wakes a suspended worker is
+// delivered before the top-level `await` in initializeBackgroundScript()
+// settles — answering from the empty initial cache would render a zeroed popup.
+//
+// It covers the storage read only. Restoring the active tab is a separate task
+// (see restoreActiveTab) — folding that chrome.tabs.query() into this promise
+// added a full round trip to every popup response for no benefit.
+let initializationPromise = Promise.resolve();
 
 const DEFAULT_RETENTION_DAYS = 90;
 const MIN_RETENTION_DAYS = 7;
@@ -21,9 +36,14 @@ const PERSISTENCE_INTERVAL_MINUTES = 1;
 // degrades its history window instead of silently failing to persist anything.
 let retentionDays = DEFAULT_RETENTION_DAYS;
 
+let lastPrunedCutoff;
+
 function pruneDailyHistory() {
   const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const cutoffString = getLocalDateString(new Date(cutoff));
+
+  // Only imports can add old buckets between changes to the cutoff.
+  if (lastPrunedCutoff === cutoffString) return;
 
   Object.values(timeDataCache).forEach((domainEntry) => {
     if (!domainEntry || !domainEntry.daily) return;
@@ -33,21 +53,30 @@ function pruneDailyHistory() {
       }
     });
   });
+  lastPrunedCutoff = cutoffString;
 }
 
 function isQuotaError(error) {
   return /quota/i.test(String((error && error.message) || error));
 }
 
-// Persist the in-memory cache. isDirty is only cleared on success, so a failed
-// write is retried by the next alarm instead of being dropped for good.
-async function saveTimeDataToStorage() {
-  if (!isDirty) return;
+// Clear the flag before dispatch so edits during the write stay dirty.
+async function writeSnapshot() {
   pruneDailyHistory();
-
+  isDirty = false;
   try {
     await chrome.storage.local.set({ timeData: timeDataCache });
-    isDirty = false;
+  } catch (error) {
+    isDirty = true;
+    throw error;
+  }
+}
+
+async function saveTimeDataToStorage() {
+  if (!isDirty) return;
+
+  try {
+    await writeSnapshot();
   } catch (error) {
     console.error("Chronos: failed to persist time data:", error);
 
@@ -63,11 +92,9 @@ async function saveTimeDataToStorage() {
       `Chronos: storage quota exceeded, reducing history retention from ${retentionDays} to ${nextRetention} days`,
     );
     retentionDays = nextRetention;
-    pruneDailyHistory();
 
     try {
-      await chrome.storage.local.set({ timeData: timeDataCache });
-      isDirty = false;
+      await writeSnapshot();
     } catch (retryError) {
       console.error("Chronos: retry after pruning also failed:", retryError);
     }
@@ -85,7 +112,6 @@ function updateTimeSpent() {
   if (timeSpent < 1000) return;
 
   const domain = currentTab.domain;
-  const today = getTodayString();
 
   if (!timeDataCache[domain]) {
     timeDataCache[domain] = {
@@ -96,13 +122,18 @@ function updateTimeSpent() {
     };
   }
 
-  if (!timeDataCache[domain].daily[today]) {
-    timeDataCache[domain].daily[today] = 0;
+  const entry = timeDataCache[domain];
+  // Local days can be shorter or longer than 24 hours.
+  let cursor = currentTab.startTime;
+  while (cursor < now) {
+    const date = new Date(cursor);
+    const key = getLocalDateString(date);
+    const end = Math.min(now, date.setHours(24, 0, 0, 0));
+    entry.daily[key] = (entry.daily[key] || 0) + (end - cursor);
+    cursor = end;
   }
-
-  timeDataCache[domain].totalTime += timeSpent;
-  timeDataCache[domain].daily[today] += timeSpent;
-  timeDataCache[domain].lastVisit = now;
+  entry.totalTime += timeSpent;
+  entry.lastVisit = now;
 
   isDirty = true;
 
@@ -112,11 +143,16 @@ function updateTimeSpent() {
 
 // When a tab becomes active
 async function handleTabActivated(activeInfo) {
-  // Save time for the previous tab
+  if (isIdle || hasFocus === false) return;
+  const revision = ++tabRevision;
+  await trackingReady;
+  if (revision !== tabRevision || isIdle !== false || !hasFocus) return;
   updateTimeSpent();
+  currentTab.startTime = null;
 
   try {
     const tab = await chrome.tabs.get(activeInfo.tabId);
+    if (revision !== tabRevision) return;
     const domain = extractDomain(tab.url);
 
     currentTab = {
@@ -145,7 +181,9 @@ async function handleTabActivated(activeInfo) {
 
 // When a tab is updated
 async function handleTabUpdated(tabId, changeInfo, tab) {
-  if (changeInfo.status === "complete" && tabId === currentTab.id) {
+  if (changeInfo.status !== "complete") return;
+  await initializationPromise;
+  if (currentTab.startTime !== null && tabId === currentTab.id) {
     // Save time for the previous URL
     updateTimeSpent();
 
@@ -179,148 +217,206 @@ async function handleTabUpdated(tabId, changeInfo, tab) {
   }
 }
 
-// When browser window focus changes
-async function handleWindowFocusChanged(windowId) {
-  if (windowId === chrome.windows.WINDOW_ID_NONE) {
-    // Browser lost focus, save time for current tab
-    updateTimeSpent();
-    currentTab.startTime = null;
-    // Save data to storage when browser loses focus
+// A focus event and an idle event can arrive in either order.
+async function refreshTracking() {
+  ++tabRevision;
+  updateTimeSpent();
+  currentTab.startTime = null;
+  if (isIdle || !hasFocus) {
     await saveTimeDataToStorage();
   } else {
-    // Browser gained focus, restart timing
-    try {
-      const tabs = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
-      if (tabs.length > 0) {
-        const tab = tabs[0];
-        const domain = extractDomain(tab.url);
-
-        currentTab = {
-          id: tab.id,
-          url: tab.url,
-          domain: domain,
-          startTime: Date.now(),
-        };
-      }
-    } catch (e) {
-      console.error("Error in handleWindowFocusChanged:", e);
-    }
+    await restoreActiveTab();
   }
 }
 
-// Handle idle state changes
-async function handleIdleStateChanged(newState) {
-  console.log("Idle state changed to:", newState);
-  if (newState === "idle" || newState === "locked") {
+function handleWindowFocusChanged(windowId) {
+  hasFocus = windowId !== chrome.windows.WINDOW_ID_NONE;
+  return refreshTracking();
+}
+
+function handleIdleStateChanged(newState) {
+  isIdle = newState !== "active";
+  return refreshTracking();
+}
+
+// The alarm is what makes persistence survive service worker suspension.
+//
+// It is created only when absent: chrome.alarms.create() *replaces* an alarm
+// that already exists, which resets its schedule. This worker is restarted by
+// every tab switch, focus change and alarm delivery, so re-creating the alarm
+// on each start kept pushing the next fire further out — past the point where
+// the worker is torn down again, taking the unsaved in-memory delta with it.
+async function ensurePersistenceAlarm() {
+  try {
+    const existing = await chrome.alarms.get(PERSISTENCE_ALARM_NAME);
+    if (existing) return;
+
+    await chrome.alarms.create(PERSISTENCE_ALARM_NAME, {
+      periodInMinutes: PERSISTENCE_INTERVAL_MINUTES,
+    });
+  } catch (error) {
+    console.error("Chronos: could not create the persistence alarm:", error);
+  }
+}
+
+async function handleAlarm(alarm) {
+  if (alarm.name === PERSISTENCE_ALARM_NAME) {
+    await initializationPromise;
     updateTimeSpent();
-    currentTab.startTime = null;
     await saveTimeDataToStorage();
-  } else if (newState === "active") {
-    try {
-      const tabs = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
-      if (tabs.length > 0) {
-        const tab = tabs[0];
-        const domain = extractDomain(tab.url);
-        currentTab = {
-          id: tab.id,
-          url: tab.url,
-          domain: domain,
-          startTime: Date.now(),
-        };
-      } else {
-        currentTab.startTime = Date.now();
-      }
-    } catch (e) {
-      console.error("Error in handleIdleStateChanged:", e);
-      currentTab.startTime = Date.now();
-    }
   }
 }
 
-function initializePersistenceAlarm() {
-  chrome.alarms.create(PERSISTENCE_ALARM_NAME, {
-    periodInMinutes: PERSISTENCE_INTERVAL_MINUTES,
+async function handleWindowRemoved() {
+  try {
+    const allWindows = await chrome.windows.getAll();
+    if (allWindows.length > 0) return;
+
+    // Last window closed. Best effort only: the browser may tear this worker
+    // down before the write resolves, which is why the alarm also exists.
+    await handleWindowFocusChanged(chrome.windows.WINDOW_ID_NONE);
+  } catch (error) {
+    console.error("Chronos: error while flushing on window close:", error);
+  }
+}
+
+async function handleSuspend() {
+  try {
+    updateTimeSpent();
+    await saveTimeDataToStorage();
+  } catch (error) {
+    console.error("Chronos: error while flushing on suspend:", error);
+  }
+}
+
+// Answer with a single domain's entry. The popup polls this every 5 seconds;
+// returning the whole dataset would structured-clone every domain's 90 day
+// history over the message channel on each poll to read one key.
+function respondWithSiteData(message, sendResponse) {
+  initializationPromise.then(() => {
+    updateTimeSpent();
+    const domain = typeof message.domain === "string" ? message.domain : null;
+    sendResponse({ siteData: (domain && timeDataCache[domain]) || null });
   });
 }
 
-// Register event listeners
+function handleMessage(message, sender, sendResponse) {
+  if (!message || typeof message.action !== "string") return undefined;
+
+  switch (message.action) {
+    case "getRanking":
+      initializationPromise.then(() => {
+        updateTimeSpent();
+        const rows = rankSitesByPeriod(timeDataCache, message.period);
+        sendResponse(paginateRankedRows(rows, { expanded: message.expanded }));
+      });
+      return true;
+
+    case "getTimeData":
+      initializationPromise.then(() => {
+        updateTimeSpent();
+        sendResponse({ timeData: timeDataCache });
+      });
+      return true;
+
+    case "getSiteData":
+      respondWithSiteData(message, sendResponse);
+      return true;
+
+    case "saveTimeData":
+    case "clearTimeDataCache":
+      initializationPromise.then(async () => {
+        if (message.action === "clearTimeDataCache") {
+          timeDataCache = {};
+          if (currentTab.startTime !== null) currentTab.startTime = Date.now();
+          isDirty = true;
+        } else {
+          updateTimeSpent();
+        }
+        await saveTimeDataToStorage();
+        sendResponse({ status: "success" });
+      });
+      return true;
+
+    case "updateTimeDataCache":
+      initializationPromise.then(() => {
+        timeDataCache = message.data || {};
+        lastPrunedCutoff = undefined;
+        isDirty = true;
+        sendResponse({ status: "success" });
+      });
+      return true;
+
+    default:
+      return undefined;
+  }
+}
+
+// --- Event listener registration --------------------------------------------
+// All listeners are registered synchronously during module evaluation, so an
+// alarm or message that starts this worker is never missed while the stored
+// snapshot is still loading.
 chrome.tabs.onActivated.addListener(handleTabActivated);
 chrome.tabs.onUpdated.addListener(handleTabUpdated);
 chrome.windows.onFocusChanged.addListener(handleWindowFocusChanged);
+chrome.windows.onRemoved.addListener(handleWindowRemoved);
 chrome.idle.onStateChanged.addListener(handleIdleStateChanged);
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === PERSISTENCE_ALARM_NAME) {
-    saveTimeDataToStorage();
-  }
-});
+chrome.alarms.onAlarm.addListener(handleAlarm);
+chrome.runtime.onMessage.addListener(handleMessage);
+chrome.runtime.onSuspend.addListener(handleSuspend);
 
-// Initialize
+// Load the stored snapshot into the in-memory cache. This is all a message
+// handler needs, so it alone backs initializationPromise.
 async function initializeBackgroundScript() {
-  const result = await chrome.storage.local.get(["timeData"]);
-  timeDataCache = result.timeData || {};
-
-  initializePersistenceAlarm();
-
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tabs.length > 0) {
-      const tab = tabs[0];
-      const domain = extractDomain(tab.url);
+    const result = await chrome.storage.local.get(["timeData"]);
+    timeDataCache = result.timeData || {};
+  } catch (error) {
+    // Never let this reject: a failed load used to abort the rest of
+    // initialization, which meant the persistence alarm was never created and
+    // nothing was written for the lifetime of that worker.
+    console.error("Chronos: failed to load stored time data:", error);
+    timeDataCache = {};
+  }
+}
 
-      currentTab = {
-        id: tab.id,
-        url: tab.url,
-        domain: domain,
-        startTime: Date.now(),
-      };
-    }
+// Events delivered during startup take precedence over the initial probes.
+async function readTrackingState() {
+  try {
+    const [state, window] = await Promise.all([
+      chrome.idle.queryState(60),
+      chrome.windows.getLastFocused(),
+    ]);
+    isIdle ??= state !== "active";
+    hasFocus ??= window.focused;
+  } catch (error) {
+    console.error("Chronos: could not restore tracking state:", error);
+  }
+}
+
+// Keep tab and activity queries off the popup's storage read path.
+async function restoreActiveTab() {
+  const revision = tabRevision;
+  try {
+    const [tabs] = await Promise.all([
+      chrome.tabs.query({ active: true, currentWindow: true }),
+      trackingReady,
+    ]);
+    if (revision !== tabRevision || isIdle !== false || !hasFocus || !tabs.length) return;
+
+    const tab = tabs[0];
+    currentTab = {
+      id: tab.id,
+      url: tab.url,
+      domain: extractDomain(tab.url),
+      startTime: Date.now(),
+    };
   } catch (e) {
     console.error("Error during initialization:", e);
   }
 }
 
-initializeBackgroundScript();
-
-// Listen for messages from popup/options page
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.action === "saveTimeData") {
-    saveTimeDataToStorage().then(() => {
-      sendResponse({ status: "success" });
-    });
-    return true; // Indicates that sendResponse will be called asynchronously
-  } else if (message.action === "getTimeData") {
-    sendResponse({ timeData: timeDataCache });
-    return true;
-  } else if (message.action === "clearTimeDataCache") {
-    timeDataCache = {}; // Clear in-memory cache
-    isDirty = true;
-    saveTimeDataToStorage(); // Persist empty cache to storage
-    sendResponse({ status: "success" });
-    return true;
-  } else if (message.action === "updateTimeDataCache") {
-    timeDataCache = message.data; // Update in-memory cache with imported data
-    isDirty = true;
-    sendResponse({ status: "success" });
-    return true;
-  }
-});
-
-// Save data before browser closes (best effort)
-chrome.windows.onRemoved.addListener(async (windowId) => {
-  const allWindows = await chrome.windows.getAll();
-  if (allWindows.length === 0) {
-    updateTimeSpent();
-    await saveTimeDataToStorage();
-  }
-});
-
-chrome.runtime.onSuspend.addListener(async () => {
-  updateTimeSpent();
-  await saveTimeDataToStorage();
-});
+initializationPromise = initializeBackgroundScript();
+const trackingReady = Promise.all([initializationPromise, readTrackingState()]);
+restoreActiveTab();
+ensurePersistenceAlarm();
